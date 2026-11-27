@@ -118,6 +118,8 @@ class TestMatcherTemplates(unittest.TestCase):
             "mode_fill_en",
             "mode_solo_en",
             "esc_done_en",
+            "continue_btn",
+            "continue_btn_en",
         }
         self.assertEqual(set(self.matcher.data.keys()), expected)
         for name in expected:
@@ -1425,6 +1427,7 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
             ("connecting", "connecting_en"),
             ("mode_solo", "mode_solo_en"),
             ("esc_gotovo", "esc_done_en"),
+            ("continue_btn", "continue_btn_en"),
         ):
             tpl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / f"{en_name}.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
             canvas = np.full((1080, 1920), 40, dtype=np.uint8)
@@ -1494,6 +1497,212 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
             cv2.cvtColor(sq_on_096, cv2.COLOR_BGR2GRAY), sq_on_096, 1560, 912, 220, 87
         )
         self.assertEqual((sl2, sq2, fu2, fo2), (False, True, True, True))
+
+    def test_error_popup_continue_detection_and_method1_method2_recovery(self):
+        ru_tpl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "continue_btn.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
+        en_tpl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "continue_btn_en.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
+        pb_ru = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "play_button.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+
+        def build_error_modal_bgr(btn_patch: np.ndarray, width: int = 1920, height: int = 1080, shimmer: bool = False, include_red: bool = True, bars: int = 2) -> np.ndarray:
+            sc = height / 1080.0
+            canvas = np.full((height, width, 3), (65, 38, 30), dtype=np.uint8)
+            cx = width // 2
+            top_y = int(round(height * 0.44))
+            gap = int(round(height * 0.085))
+            bar_half = int(round(width * 0.19))
+            bh = max(4, int(round(7 * sc)))
+            if bars >= 1:
+                canvas[top_y:top_y + bh, cx - bar_half:cx + bar_half] = (235, 115, 15)
+            if bars >= 2:
+                bot_y = top_y + gap
+                canvas[bot_y:bot_y + bh, cx - bar_half:cx + bar_half] = (235, 115, 15)
+            else:
+                bot_y = top_y + gap
+            if include_red:
+                cv2.circle(canvas, (cx, max(20, top_y - int(round(65 * sc)))), max(10, int(round(20 * sc))), (40, 60, 235), -1)
+            bw = int(round(btn_patch.shape[1] * sc))
+            bh_btn = int(round(btn_patch.shape[0] * sc))
+            rs_btn = cv2.resize(btn_patch, (bw, bh_btn), interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_CUBIC)
+            # Tint bright background to Fortnite yellow with optional left white shimmer
+            is_bg = rs_btn[:, :, 0] > 160
+            yellow_btn = rs_btn.copy()
+            yellow_btn[is_bg] = (0, 235, 245)
+            if shimmer:
+                half = bw // 2
+                shimmer_mask = is_bg[:, :half]
+                yellow_btn[:, :half][shimmer_mask] = (245, 245, 245)
+            by0 = bot_y + bh + max(8, int(round(16 * sc)))
+            bx0 = cx - bw // 2
+            canvas[by0:by0 + bh_btn, bx0:bx0 + bw] = yellow_btn
+            return canvas
+
+        # 1. Layer 1 & Layer 2 detect RU/EN error modals across 720p, 1080p, 4K (including white shimmer & inverted)
+        for btn_p, shim in ((ru_tpl, True), (en_tpl, False)):
+            for fw, fh in ((1280, 720), (1920, 1080), (3840, 2160)):
+                modal_bgr = build_error_modal_bgr(btn_p, width=fw, height=fh, shimmer=shim)
+                modal_gray = cv2.cvtColor(modal_bgr, cv2.COLOR_BGR2GRAY)
+                b1 = self.engine.find_error_continue(modal_gray, modal_bgr)
+                self.assertIsNotNone(b1, f"Template+HSV failed at {fw}x{fh} (shimmer={shim})")
+                b2 = self.engine._detect_error_modal_button(modal_gray, modal_bgr)
+                self.assertIsNotNone(b2, f"Structural HSV fallback failed at {fw}x{fh} (shimmer={shim})")
+
+        # Inverted dark unselected continue button still matches via DUAL_POLARITY_CORE
+        inv_ru = (255 - ru_tpl).astype(np.uint8)
+        canv_inv = np.full((1080, 1920), 40, dtype=np.uint8)
+        canv_inv[500:500 + inv_ru.shape[0], 800:800 + inv_ru.shape[1]] = cv2.cvtColor(inv_ru, cv2.COLOR_BGR2GRAY)
+        s_inv, b_inv = self.engine.matcher.find(canv_inv, "continue_btn")
+        self.assertIsNotNone(b_inv, f"Inverted continue_btn failed (score={s_inv:.3f})")
+
+        # 2. Layer 2 negative guards: missing red badge, single bar, monochrome/grayscale, or lobby pill must return None
+        no_red = build_error_modal_bgr(ru_tpl, include_red=False)
+        self.assertIsNone(self.engine._detect_error_modal_button(cv2.cvtColor(no_red, cv2.COLOR_BGR2GRAY), no_red))
+        one_bar = build_error_modal_bgr(ru_tpl, bars=1)
+        self.assertIsNone(self.engine._detect_error_modal_button(cv2.cvtColor(one_bar, cv2.COLOR_BGR2GRAY), one_bar))
+        modal_1080_bgr = build_error_modal_bgr(ru_tpl, width=1920, height=1080, shimmer=True)
+        modal_1080_gray = cv2.cvtColor(modal_1080_bgr, cv2.COLOR_BGR2GRAY)
+        mono_bgr = cv2.cvtColor(modal_1080_gray, cv2.COLOR_GRAY2BGR)
+        self.assertIsNone(self.engine._detect_error_modal_button(modal_1080_gray, mono_bgr))
+        lobby_bgr = np.full((1080, 1920, 3), (45, 25, 30), dtype=np.uint8)
+        lobby_bgr[900:900 + pb_ru.shape[0], 1450:1450 + pb_ru.shape[1]] = cv2.cvtColor(pb_ru, cv2.COLOR_GRAY2BGR)
+        lobby_gray = cv2.cvtColor(lobby_bgr, cv2.COLOR_BGR2GRAY)
+        self.assertIsNone(self.engine.find_error_continue(lobby_gray, lobby_bgr))
+
+        # 3. dismiss_error_dialog: no extra frame() on clean frames, focus-loss abort, retry at 1.1s, cooldown, and anti_loop check
+        self.engine.monitor = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+        clean_calls = []
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: clean_calls.append(1) or lobby_gray):
+            self.assertFalse(self.engine.dismiss_error_dialog(lobby_gray, lobby_bgr))
+        self.assertEqual(len(clean_calls), 0, "Clean caller frame must never trigger extra self.frame() calls")
+
+        # Focus-loss abort mid-poll returns False cleanly
+        focus_seq = [True, True, False]
+        with patch.object(self.engine, "check_target_window_active", side_effect=lambda: focus_seq.pop(0) if focus_seq else False), \
+             patch.object(ff, "click_screen_pos"), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(time, "sleep"):
+            self.engine._last_button_click_ts.clear()
+            self.assertFalse(self.engine.dismiss_error_dialog(modal_1080_gray, modal_1080_bgr))
+
+        # anti_loop (method=2) halts inputs on error popup; method=0 stays OpenCV-free
+        self.app.set_cfg("method", 2)
+        self.app.set_cfg("immediate", True)
+        self.app.set_cfg("human", True)
+        rel_calls = []
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", return_value=modal_1080_gray), \
+             patch.object(self.engine, "release_all", side_effect=lambda: rel_calls.append(1)), \
+             patch.object(self.engine, "set_move_keys"):
+            self.engine.stop.clear()
+            t_anti = threading.Thread(target=self.engine.anti_loop)
+            t_anti.start()
+            time.sleep(0.25)
+            self.engine.stop.set()
+            t_anti.join(timeout=2.0)
+        self.assertGreaterEqual(len(rel_calls), 1, "anti_loop(method=2) must halt inputs when error dialog is visible")
+
+        self.engine.stop.clear()
+        self.app.set_cfg("method", 0)
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "find_error_continue", side_effect=AssertionError("Method 0 must not scan error popups")), \
+             patch.object(ff, "send_key_hw"), \
+             patch.object(ff, "send_mouse_rel"):
+            t_m0 = threading.Thread(target=self.engine.anti_loop)
+            t_m0.start()
+            time.sleep(0.18)
+            self.engine.stop.set()
+            t_m0.join(timeout=2.0)
+        self.engine.stop.clear()
+        self.app.set_cfg("method", 1)
+
+        # Retry at 1.1s if first click didn't close popup yet
+        clk_r = [100.0]
+        def fake_sleep_r(sec):
+            clk_r[0] += sec
+        r_clicks = []
+        r_frames = [modal_1080_gray, modal_1080_gray, modal_1080_gray, modal_1080_gray, modal_1080_gray, lobby_gray]
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: r_frames.pop(0) if r_frames else lobby_gray), \
+             patch.object(ff, "click_screen_pos", side_effect=lambda x, y: r_clicks.append((x, y))), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(ff.time, "sleep", side_effect=fake_sleep_r), \
+             patch.object(ff.time, "monotonic", side_effect=lambda: clk_r[0]):
+            self.engine._last_button_click_ts.clear()
+            self.assertTrue(self.engine.dismiss_error_dialog(modal_1080_gray, modal_1080_bgr))
+            self.assertEqual(len(r_clicks), 2, f"Expected initial + 1.1s retry click, got {r_clicks}")
+            # Cooldown within 1.5s refuses immediate re-click
+            self.assertFalse(self.engine.dismiss_error_dialog(modal_1080_gray, modal_1080_bgr))
+
+        # 4. Method 1 with safe=False: error popup -> dismisses Continue -> recovers and clicks Play in lobby -> clears _recover_lobby_until
+        self.app.set_cfg("safe", False)
+        self.engine._last_button_click_ts.clear()
+        self.engine._recover_lobby_until = 0.0
+        m1_clicks = []
+        m1_seq = [modal_1080_gray, lobby_gray]
+
+        def m1_frame(*a):
+            if m1_seq:
+                return m1_seq[0]
+            return lobby_gray
+
+        def m1_click_pos(x, y):
+            m1_clicks.append((x, y))
+            if len(m1_clicks) == 1:
+                if m1_seq:
+                    m1_seq.pop(0)
+            else:
+                self.engine.stop.set()
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=m1_frame), \
+             patch.object(ff, "click_screen_pos", side_effect=m1_click_pos), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(time, "sleep"):
+            self.engine.method1()
+        self.assertGreaterEqual(len(m1_clicks), 2, f"Method 1 (safe=False) did not click Continue then Play: {m1_clicks}")
+        self.assertEqual(self.engine._recover_lobby_until, 0.0)
+
+        # 5. Method 2 mid-timer error popup -> clicks Continue -> aborts wait timer cleanly -> skips Esc/Menu -> clicks Play again
+        self.engine.stop.clear()
+        self.engine._last_button_click_ts.clear()
+        self.engine._recover_lobby_until = 0.0
+        self.app.set_cfg("min", 15)
+        self.app.set_cfg("max", 15)
+        clk_m2 = [5000.0]
+        m2_events = []
+        m2_state = {"in_timer": False, "err_dismissed": False}
+
+        def fake_sleep_m2(sec):
+            clk_m2[0] += sec
+
+        def fake_m2_frame(*a):
+            if m2_state["in_timer"] and not m2_state["err_dismissed"]:
+                return modal_1080_gray
+            return lobby_gray
+
+        def fake_m2_click_pos(x, y):
+            m2_events.append(("click_pos", x, y))
+            if not m2_state["in_timer"]:
+                m2_state["in_timer"] = True
+            elif not m2_state["err_dismissed"]:
+                m2_state["err_dismissed"] = True
+                clk_m2[0] += 11.0  # advance past 10s play_button cooldown after returning to lobby
+            else:
+                self.engine.stop.set()
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=fake_m2_frame), \
+             patch.object(ff, "click_screen_pos", side_effect=fake_m2_click_pos), \
+             patch.object(ff, "send_key_hw", side_effect=lambda k, d: m2_events.append(("key", k, d))), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(ff.time, "sleep", side_effect=fake_sleep_m2), \
+             patch.object(ff.time, "monotonic", side_effect=lambda: clk_m2[0]):
+            self.engine.method2()
+
+        esc_presses = [e for e in m2_events if e == ("key", "esc", True)]
+        pos_clicks = [e for e in m2_events if e[0] == "click_pos"]
+        self.assertEqual(len(esc_presses), 0, f"Method 2 should skip Esc after dismissing mid-timer popup: {m2_events}")
+        self.assertGreaterEqual(len(pos_clicks), 3, f"Expected Play -> Continue -> Play clicks, got {pos_clicks}")
 
 
 if __name__ == "__main__":

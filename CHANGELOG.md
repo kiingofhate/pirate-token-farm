@@ -7,6 +7,9 @@
 ## Последнее обновление
 
 ### Что добавлено
+- **Автоматический обход окон ошибок Fortnite («ВОЗНИКЛА ПРОБЛЕМА!» / `FailedToConnect`):**
+  - Добавлено двухслойное распознавание окна ошибки: нормализованные шаблоны кнопок «ПРОДОЛЖИТЬ» / `CONTINUE` (`continue_btn` и `continue_btn_en`) и языконезависимый структурный HSV-поиск (красный знак `!`, две синие разделительные полосы и кнопка подтверждения снизу).
+  - При появлении ошибки подключения программа нажимает «Продолжить», дожидается закрытия модального окна и автоматически возобновляет цикл фарма в методах 1 и 2 (включая возврат в очередь из лобби даже при выключенном запасном «Играть» и выход из таймера ожидания в методе 2 без зависаний на Esc-меню).
 - **Поддержка английской версии Fortnite (EN + RU):**
   - Добавлены шаблоны интерфейса для английского клиента Fortnite (`PLAY`, `PLAY AGAIN`, `RETURN TO LOBBY`, `CONNECTING...`, `ESC DONE`, `Solo`, `Squad` и `Fill`) с автоматическим переключением между русской и английской версиями без изменения настроек.
   - Для английского лобби проверяются оба маркера (`Squad` и `Fill`, с защитой от ложного срабатывания на `No Fill`).
@@ -39,6 +42,9 @@
 ## English Summary
 
 ### Added
+- **Automatic Fortnite error popup recovery (`THERE WAS A PROBLEM!` / `FailedToConnect`):**
+  - Added dual-layer error dismissal combining illumination-normalized `ПРОДОЛЖИТЬ` / `CONTINUE` templates with a language-independent structural detector (red `!` badge, dual electric-blue dividers, and centered confirm button).
+  - Automatically clicks Continue, waits for the dialog to close, and resumes the farming loop in both Method 1 (re-queueing from lobby safely) and Method 2 (breaking out of the match wait timer without stalling on the Esc menu).
 - **English Fortnite client support (EN + RU):** Added English UI templates (`PLAY`, `PLAY AGAIN`, `RETURN TO LOBBY`, `CONNECTING...`, `ESC DONE`, `Solo`, `Squad`, `Fill`) with automatic Russian/English detection and explicit `No Fill` rejection.
 - **Strict multi-state modal verification:** Verifies the 4th Squads icon yellow indicator, unlocked Team Fill state, and Fill ON state across 2 consecutive frames before closing, then re-verifies the lobby mode pill before clicking Play.
 - **Automatic Squads & Team Fill recovery:** Checks the lobby mode pill above Play before queueing in Method 2 and every 10-15 minutes via lobby return in Method 1; switches from Solo to Squads (4 players) and ensures Fill is ON without accidentally toggling it OFF while unlocking.

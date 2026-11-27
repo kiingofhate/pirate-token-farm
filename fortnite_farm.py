@@ -580,6 +580,8 @@ TEXT = {
         "log_mode_squad_ok": "Режим Отряд и Заполнение активен",
         "log_mode_squad_fixed": "Режим успешно изменен на Отряд и Заполнение",
         "log_m1_lobby_check": "Периодическая проверка режима в лобби (метод 1)",
+        "dt_err_continue": "Окно ошибки · нажато «Продолжить»",
+        "log_err_continue": "Обнаружена ошибка подключения · нажато «Продолжить», возврат в цикл",
     },
     "en": {
         "sub": "Fortnite Farming & Anti-AFK Assistant",
@@ -699,6 +701,8 @@ TEXT = {
         "log_mode_squad_ok": "Squads and Fill mode active",
         "log_mode_squad_fixed": "Mode successfully switched to Squads and Fill",
         "log_m1_lobby_check": "Periodic lobby mode check (Method 1)",
+        "dt_err_continue": "Error popup · clicked Continue",
+        "log_err_continue": "Connection error popup dismissed · clicked Continue, resuming loop",
     },
 }
 
@@ -723,6 +727,8 @@ TEMPLATE_NAMES = (
     "mode_fill_en",
     "mode_solo_en",
     "esc_done_en",
+    "continue_btn",
+    "continue_btn_en",
 )
 
 # Language aliases so RU and EN Fortnite clients work automatically under one logical key.
@@ -734,6 +740,7 @@ TEMPLATE_ALIASES: dict[str, tuple[str, ...]] = {
     "connecting": ("connecting", "connecting_en"),
     "mode_solo": ("mode_solo", "mode_solo_en"),
     "esc_gotovo": ("esc_gotovo", "esc_done_en"),
+    "continue_btn": ("continue_btn", "continue_btn_en"),
 }
 
 # Tight inner-core regions (y0, y1, x0, x1) strictly inside each button containing the text/icon,
@@ -748,6 +755,8 @@ CORE_BOXES: dict[str, tuple[int, int, int, int]] = {
     "play_button_en": (16, 81, 45, 300),
     "return_lobby_en": (12, 44, 85, 403),
     "esc_done_en": (16, 69, 20, 209),
+    "continue_btn": (8, 33, 12, 160),
+    "continue_btn_en": (8, 32, 32, 140),
 }
 
 # Post-match buttons that can appear either selected (yellow fill, dark text) or unselected (dark fill, light text)
@@ -756,6 +765,8 @@ DUAL_POLARITY_CORE: set[str] = {
     "play_again_en",
     "return_lobby",
     "return_lobby_en",
+    "continue_btn",
+    "continue_btn_en",
 }
 
 
@@ -1107,7 +1118,9 @@ class Engine:
         self.token_thread: threading.Thread | None = None
         self._busy_lock = threading.Lock()
         self._busy_count = 0
-        self._last_frame_pair: tuple[np.ndarray, np.ndarray] | None = None
+        self._frame_bgr_lock = threading.Lock()
+        self._frame_bgr_cache: deque[tuple[np.ndarray, np.ndarray]] = deque(maxlen=4)
+        self._recover_lobby_until = 0.0
 
     def enter_busy(self) -> None:
         with self._busy_lock:
@@ -1190,6 +1203,15 @@ class Engine:
             self.monitor = monitor_rect_for_hwnd(hwnd, self.fallback_mon)
         return self.monitor
 
+    def _bgr_for_gray(self, gray: np.ndarray | None) -> np.ndarray | None:
+        if gray is None:
+            return None
+        with self._frame_bgr_lock:
+            for cached_gray, cached_bgr in reversed(self._frame_bgr_cache):
+                if cached_gray is gray:
+                    return cached_bgr
+        return None
+
     def frame(self, cap: mss.base.MSSBase | None = None) -> np.ndarray | None:
         c = cap or self.cap
         mon = self.current_monitor()
@@ -1198,7 +1220,9 @@ class Engine:
             if a.size == 0:
                 return None
             out = cv2.cvtColor(a, cv2.COLOR_BGRA2GRAY)
-            self._last_frame_pair = (out, cv2.cvtColor(a, cv2.COLOR_BGRA2BGR))
+            bgr = cv2.cvtColor(a, cv2.COLOR_BGRA2BGR)
+            with self._frame_bgr_lock:
+                self._frame_bgr_cache.append((out, bgr))
             return out
         except Exception:
             return None
@@ -1210,13 +1234,17 @@ class Engine:
         try:
             a = np.array(c.grab(mon))
             if a.size > 0:
-                return cv2.cvtColor(a, cv2.COLOR_BGRA2GRAY), cv2.cvtColor(a, cv2.COLOR_BGRA2BGR)
+                out = cv2.cvtColor(a, cv2.COLOR_BGRA2GRAY)
+                bgr = cv2.cvtColor(a, cv2.COLOR_BGRA2BGR)
+                with self._frame_bgr_lock:
+                    self._frame_bgr_cache.append((out, bgr))
+                return out, bgr
         except Exception:
             pass
         gray = self.frame(cap)
         if gray is None:
             return None
-        return gray, None
+        return gray, self._bgr_for_gray(gray)
 
     def key_down(self, k: str) -> None:
         if k not in self.held_keys:
@@ -1598,6 +1626,221 @@ class Engine:
             self.rmb_hold_set(False)
 
     @staticmethod
+    def _detect_error_modal_button(
+        gray: np.ndarray | None,
+        bgr: np.ndarray | None,
+    ) -> tuple[int, int, int, int] | None:
+        """
+        Language-independent detector for Fortnite's standard error dialog ('ВОЗНИКЛА ПРОБЛЕМА!' /
+        'THERE WAS A PROBLEM!'): red '!' circle + two coaxial blue divider lines + centered bright
+        confirm button ('ПРОДОЛЖИТЬ', 'CONTINUE', 'OK', etc.).
+        """
+        if gray is None or bgr is None or gray.size == 0 or bgr.shape[:2] != gray.shape[:2]:
+            return None
+        fh, fw = gray.shape[:2]
+        if fh < 140 or fw < 300:
+            return None
+
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        if float((hsv[:, :, 1] >= 45).mean()) < 0.05:
+            return None
+
+        blue = (hsv[:, :, 0] >= 100) & (hsv[:, :, 0] <= 128) & (hsv[:, :, 1] >= 145) & (hsv[:, :, 2] >= 145)
+        min_bar_w = max(160, int(0.28 * fw))
+        row_counts = blue.sum(axis=1)
+        cand_rows = np.where(row_counts >= min_bar_w)[0]
+        if cand_rows.size < 2:
+            return None
+
+        bands: list[tuple[int, int]] = []
+        r_start = r_prev = int(cand_rows[0])
+        for rr in cand_rows[1:]:
+            ri = int(rr)
+            if ri <= r_prev + 3:
+                r_prev = ri
+            else:
+                bands.append((r_start, r_prev))
+                r_start = r_prev = ri
+        bands.append((r_start, r_prev))
+
+        band_boxes: list[tuple[int, int, int, int]] = []
+        max_band_h = max(18, int(0.03 * fh))
+        for r0, r1 in bands:
+            if (r1 - r0 + 1) > max_band_h:
+                continue
+            xs = np.where(blue[r0:r1 + 1, :].any(axis=0))[0]
+            if xs.size < min_bar_w:
+                continue
+            x0, x1 = int(xs[0]), int(xs[-1])
+            if (x1 - x0) >= min_bar_w:
+                band_boxes.append((r0, r1, x0, x1))
+        if len(band_boxes) < 2:
+            return None
+
+        close_kernel = np.ones((3, 7), np.uint8)
+        for i in range(len(band_boxes)):
+            t_r0, t_r1, t_x0, t_x1 = band_boxes[i]
+            for j in range(i + 1, len(band_boxes)):
+                b_r0, b_r1, b_x0, b_x1 = band_boxes[j]
+                bar_w = 0.5 * ((t_x1 - t_x0) + (b_x1 - b_x0))
+                if abs(t_x0 - b_x0) > 0.08 * bar_w or abs(t_x1 - b_x1) > 0.08 * bar_w:
+                    continue
+                gap = b_r0 - t_r1
+                if gap < 18 or gap > int(0.45 * fh):
+                    continue
+                cx = 0.25 * (t_x0 + t_x1 + b_x0 + b_x1)
+
+                ry0 = max(0, int(t_r0 - 2.2 * gap))
+                ry1 = max(ry0 + 1, t_r0)
+                rx0 = max(0, int(cx - 0.12 * bar_w))
+                rx1 = min(fw, max(rx0 + 1, int(cx + 0.12 * bar_w)))
+                red_roi = hsv[ry0:ry1, rx0:rx1]
+                red_px = int(
+                    (
+                        ((red_roi[:, :, 0] <= 14) | (red_roi[:, :, 0] >= 168))
+                        & (red_roi[:, :, 1] >= 140)
+                        & (red_roi[:, :, 2] >= 150)
+                    ).sum()
+                )
+                if red_px < max(25, int(0.0008 * bar_w * bar_w)):
+                    continue
+
+                by0 = min(fh - 1, b_r1 + 3)
+                by1 = min(fh, max(by0 + 1, int(b_r1 + max(45, 1.65 * gap))))
+                bx0 = max(0, int(cx - 0.28 * bar_w))
+                bx1 = min(fw, max(bx0 + 1, int(cx + 0.28 * bar_w)))
+                sub_gr = gray[by0:by1, bx0:bx1]
+                sub_hsv = hsv[by0:by1, bx0:bx1]
+                if sub_gr.size == 0:
+                    continue
+
+                bright_btn = (sub_gr >= 185) & (
+                    (sub_hsv[:, :, 1] < 75)
+                    | ((sub_hsv[:, :, 0] >= 14) & (sub_hsv[:, :, 0] <= 46))
+                )
+                closed_btn = cv2.morphologyEx(bright_btn.astype(np.uint8), cv2.MORPH_CLOSE, close_kernel)
+                num_l, _, stats, _ = cv2.connectedComponentsWithStats(closed_btn)
+                cands: list[tuple[float, int, tuple[int, int, int, int]]] = []
+                for k in range(1, num_l):
+                    lx, ly, lw, lh, area = stats[k]
+                    if lw < 0.10 * bar_w or lw > 0.52 * bar_w:
+                        continue
+                    if lh < 14 or lh > 0.95 * gap or lw < 1.8 * lh:
+                        continue
+                    btn_cx = bx0 + lx + lw / 2.0
+                    dist_cx = abs(btn_cx - cx)
+                    if dist_cx > 0.08 * bar_w:
+                        continue
+                    iy0 = ly + max(2, lh // 6)
+                    iy1 = max(iy0 + 1, ly + lh - max(2, lh // 6))
+                    ix0 = lx + max(4, lw // 12)
+                    ix1 = max(ix0 + 1, lx + lw - max(4, lw // 12))
+                    inner = sub_gr[iy0:iy1, ix0:ix1]
+                    if inner.size > 0 and 0.06 <= float((inner < 115).mean()) <= 0.65:
+                        cands.append((dist_cx, -int(area), (int(bx0 + lx), int(by0 + ly), int(lw), int(lh))))
+                if cands:
+                    cands.sort()
+                    return cands[0][2]
+        return None
+
+    def find_error_continue(
+        self,
+        gray: np.ndarray | None,
+        bgr: np.ndarray | None = None,
+    ) -> tuple[int, int, int, int] | None:
+        """Locate the confirm button of a Fortnite error modal via RU/EN templates or structural HSV fallback."""
+        if gray is None or gray.size == 0:
+            return None
+        _, box = self.matcher.find(gray, "continue_btn", threshold=0.82, stop_event=self.stop)
+        if box is not None:
+            return box
+        cur_bgr = bgr if bgr is not None else self._bgr_for_gray(gray)
+        return self._detect_error_modal_button(gray, cur_bgr)
+
+    def dismiss_error_dialog(
+        self,
+        gray: np.ndarray | None = None,
+        bgr: np.ndarray | None = None,
+    ) -> bool:
+        """
+        Click 'ПРОДОЛЖИТЬ' / 'CONTINUE' when a Fortnite connection error modal blocks the flow,
+        wait until it disappears, and mark lobby recovery state so farming resumes automatically.
+        """
+        if self.stop.is_set() or not self.check_target_window_active():
+            return False
+        if (time.monotonic() - self._last_button_click_ts.get("continue_btn", -999.0)) < 1.5:
+            return False
+
+        cur_gray = gray if gray is not None else self.frame()
+        if cur_gray is None or cur_gray.size == 0:
+            return False
+        cur_bgr = bgr if bgr is not None else self._bgr_for_gray(cur_gray)
+        box = self.find_error_continue(cur_gray, cur_bgr)
+        if box is None:
+            return False
+
+        self.enter_busy()
+        try:
+            x, y, w, h = box
+            mon = self.monitor
+            px = mon["left"] + x + w // 2
+            py = mon["top"] + y + h // 2
+            clicked = False
+            with self.lock:
+                if not self.check_target_window_active():
+                    return False
+                self.release_all()
+                click_screen_pos(px, py)
+                self.center_cursor()
+                now_c = time.monotonic()
+                self._last_button_click_ts["continue_btn"] = now_c
+                self.lmb_safe_after = max(self.lmb_safe_after, now_c + 7.5)
+                self.next_swing = max(self.next_swing, now_c + random.uniform(7.5, 11.0))
+                self._recover_lobby_until = max(self._recover_lobby_until, now_c + 60.0)
+                self.app.emit("detail", {"key": "dt_err_continue"})
+                self.app.emit("log", {"key": "log_err_continue"})
+                clicked = True
+            if not clicked:
+                return False
+
+            poll_start = time.monotonic()
+            poll_end = poll_start + 2.2
+            retried = False
+            while time.monotonic() < poll_end:
+                if self.stop.is_set() or not self.check_target_window_active():
+                    return False
+                time.sleep(0.25)
+                if self.stop.is_set() or not self.check_target_window_active():
+                    return False
+                g_after = self.frame()
+                if g_after is None:
+                    break
+                b_after = self._bgr_for_gray(g_after)
+                rbox = self.find_error_continue(g_after, b_after)
+                if rbox is None:
+                    break
+                if not retried and (time.monotonic() - poll_start) >= 1.1:
+                    retried = True
+                    rx, ry, rw, rh = rbox
+                    mon_r = self.monitor
+                    rpx = mon_r["left"] + rx + rw // 2
+                    rpy = mon_r["top"] + ry + rh // 2
+                    with self.lock:
+                        if not self.check_target_window_active():
+                            return False
+                        click_screen_pos(rpx, rpy)
+                        self.center_cursor()
+                        now_r = time.monotonic()
+                        self._last_button_click_ts["continue_btn"] = now_r
+                        self._recover_lobby_until = max(self._recover_lobby_until, now_r + 60.0)
+
+            if self.stop.wait(0.65):
+                return False
+            return True
+        finally:
+            self.exit_busy()
+
+    @staticmethod
     def _is_yellow_play_box(bgr: np.ndarray | None, box: tuple[int, int, int, int]) -> bool:
         """Return True unless a real saturated color frame clearly shows non-yellow (e.g. Cancel/Loading)."""
         if bgr is None or bgr.size == 0:
@@ -1638,8 +1881,7 @@ class Engine:
                     return False
                 time.sleep(0.2)
                 continue
-            pair1 = getattr(self, "_last_frame_pair", None)
-            bgr_cur = pair1[1] if (pair1 is not None and pair1[0] is gray) else None
+            bgr_cur = self._bgr_for_gray(gray)
             _, box = self.matcher.find(gray, name, stop_event=self.stop)
             if box is not None:
                 if name == "play_button":
@@ -1656,8 +1898,7 @@ class Engine:
                     gray2 = self.frame()
                     if gray2 is None:
                         continue
-                    pair2 = getattr(self, "_last_frame_pair", None)
-                    bgr2 = pair2[1] if (pair2 is not None and pair2[0] is gray2) else None
+                    bgr2 = self._bgr_for_gray(gray2)
                     _, box2 = self.matcher.find(gray2, name, stop_event=self.stop)
                     if box2 is None or not self._is_yellow_play_box(bgr2, box2):
                         if timeout is not None and (time.monotonic() - start) >= timeout:
@@ -1674,8 +1915,7 @@ class Engine:
                             gray3 = self.frame()
                             if gray3 is None:
                                 continue
-                            pair3 = getattr(self, "_last_frame_pair", None)
-                            bgr3 = pair3[1] if (pair3 is not None and pair3[0] is gray3) else None
+                            bgr3 = self._bgr_for_gray(gray3)
                             _, box3 = self.matcher.find(gray3, name, stop_event=self.stop)
                             if box3 is not None and self._is_yellow_play_box(bgr3, box3):
                                 box = box3
@@ -1712,6 +1952,8 @@ class Engine:
                             self.next_swing = max(self.next_swing, now_click + random.uniform(7.5, 11.0))
                             self.app.emit("detail", f"{self.app.tr('dt_clicked')}{label}")
                             self.app.emit("log", f"{self.app.tr('dt_clicked')}{label}")
+                            if name == "play_button":
+                                self._recover_lobby_until = 0.0
                             clicked = True
                     if not clicked:
                         time.sleep(0.15)
@@ -1721,6 +1963,12 @@ class Engine:
                 finally:
                     self.exit_busy()
                 return True
+            if name != "continue_btn" and self.dismiss_error_dialog(gray, bgr_cur):
+                if name in ("menu_button", "return_lobby"):
+                    return False
+                if name in ("play_button", "play_again"):
+                    start = time.monotonic()
+                continue
             if timeout is not None and (time.monotonic() - start) >= timeout:
                 return False
             time.sleep(0.16)
@@ -1798,6 +2046,7 @@ class Engine:
                     elif now >= next_vision_check:
                         next_vision_check = now + 0.85
                         gray = self.frame(local_cap) if self.is_target_focused() else None
+                        bgr_loop = self._bgr_for_gray(gray)
                         if method == 1:
                             buttons = ["play_again", "return_lobby", "play_button"] if use_safe else ["play_again", "return_lobby"]
                         else:
@@ -1810,6 +2059,9 @@ class Engine:
                                 if bbox is not None or self.stop.is_set():
                                     action_visible = (bbox is not None)
                                     break
+                            if not action_visible and not self.stop.is_set():
+                                if self.find_error_continue(gray, bgr_loop) is not None:
+                                    action_visible = True
 
                         if gray is not None and not use_imm and not self.stop.is_set():
                             _, cbox = self.matcher.find(gray, "connecting", 0.72, stop_event=self.stop)
@@ -2409,31 +2661,48 @@ class Engine:
         self.enter_busy()
         try:
             cur_gray = gray if gray is not None else self.frame()
-            direct_lobby = None
-            if cur_gray is not None:
-                _, direct_lobby = self.matcher.find(cur_gray, "return_lobby", stop_event=self.stop)
-            if direct_lobby is not None and self.click("return_lobby", "Return to Lobby", timeout=4.0):
-                self.wait(3.0)
-            else:
-                with self.lock:
-                    self.release_all()
-                    if self.check_target_window_active():
-                        send_key_hw("esc", True)
-                        time.sleep(0.08)
-                        send_key_hw("esc", False)
-                self.wait(0.8)
-                if not self.click("menu_button", "Menu", timeout=18.0):
-                    if self.stop.is_set():
-                        return False
-                    self.app.emit("log", {"key": "log_retry_esc"})
+            cur_bgr = self._bgr_for_gray(cur_gray) if cur_gray is not None else None
+            skip_exit_flow = cur_gray is not None and self.dismiss_error_dialog(cur_gray, cur_bgr)
+
+            if not skip_exit_flow:
+                direct_lobby = None
+                if cur_gray is not None:
+                    _, direct_lobby = self.matcher.find(cur_gray, "return_lobby", stop_event=self.stop)
+                if direct_lobby is not None and self.click("return_lobby", "Return to Lobby", timeout=4.0):
+                    self.wait(3.0)
+                elif time.monotonic() < self._recover_lobby_until:
+                    skip_exit_flow = True
+                else:
                     with self.lock:
+                        self.release_all()
                         if self.check_target_window_active():
-                            self.tap_key("esc", hold_s=0.08)
-                    if not self.click("menu_button", "Menu", timeout=15.0):
-                        return False
-                if not self.click("return_lobby", "Return to Lobby", timeout=25.0):
-                    return False
-                self.wait(3.0)
+                            send_key_hw("esc", True)
+                            time.sleep(0.08)
+                            send_key_hw("esc", False)
+                    self.wait(0.8)
+                    if not self.click("menu_button", "Menu", timeout=18.0):
+                        if self.stop.is_set():
+                            return False
+                        if time.monotonic() < self._recover_lobby_until:
+                            skip_exit_flow = True
+                        else:
+                            self.app.emit("log", {"key": "log_retry_esc"})
+                            with self.lock:
+                                if self.check_target_window_active():
+                                    self.tap_key("esc", hold_s=0.08)
+                            if not self.click("menu_button", "Menu", timeout=15.0):
+                                if time.monotonic() < self._recover_lobby_until:
+                                    skip_exit_flow = True
+                                else:
+                                    return False
+                    if not skip_exit_flow:
+                        if not self.click("return_lobby", "Return to Lobby", timeout=25.0):
+                            if time.monotonic() < self._recover_lobby_until:
+                                skip_exit_flow = True
+                            else:
+                                return False
+                        if not skip_exit_flow:
+                            self.wait(3.0)
 
             # Wait up to 35s for lobby ('play_button', 'mode_solo', or 'mode_squad_fill') to appear
             lobby_deadline = time.monotonic() + 35.0
@@ -2445,6 +2714,9 @@ class Engine:
                     continue
                 g_lob = self.frame()
                 if g_lob is not None:
+                    b_lob = self._bgr_for_gray(g_lob)
+                    if self.dismiss_error_dialog(g_lob, b_lob):
+                        continue
                     for bname in ("play_button", "mode_solo", "mode_squad_fill", "mode_squad_fill_en"):
                         _, bbox = self.matcher.find(g_lob, bname, stop_event=self.stop)
                         if bbox is not None:
@@ -2468,12 +2740,16 @@ class Engine:
             if gray is None:
                 time.sleep(0.25)
                 continue
+            bgr_m1 = self._bgr_for_gray(gray)
+            if self.dismiss_error_dialog(gray, bgr_m1):
+                continue
             _, again = self.matcher.find(gray, "play_again")
             ret_lobby = None
             if again is None:
                 _, ret_lobby = self.matcher.find(gray, "return_lobby")
             play = None
-            if again is None and ret_lobby is None and self.app.live("safe"):
+            allow_lobby_play = bool(self.app.live("safe")) or (time.monotonic() < self._recover_lobby_until)
+            if again is None and ret_lobby is None and allow_lobby_play:
                 _, play = self.matcher.find(gray, "play_button")
             if again is not None:
                 self.enter_busy()
@@ -2529,38 +2805,70 @@ class Engine:
             if lo > hi:
                 lo, hi = hi, lo
             end = time.monotonic() + random.uniform(lo * 60.0, hi * 60.0)
+            next_err_scan = time.monotonic() + 3.0
+            kicked_to_lobby = False
             while not self.stop.is_set() and time.monotonic() < end:
                 if not self.check_target_window_active():
                     if self.stop.is_set():
                         break
+                now_m2 = time.monotonic()
+                if now_m2 >= next_err_scan:
+                    next_err_scan = now_m2 + 3.0
+                    if self.is_target_focused():
+                        g_err = self.frame()
+                        if g_err is not None and g_err.max() > 25:
+                            b_err = self._bgr_for_gray(g_err)
+                            if self.dismiss_error_dialog(g_err, b_err):
+                                kicked_to_lobby = True
+                                break
                 rem_min = max(1, int(math.ceil((end - time.monotonic()) / 60.0)))
                 self.app.emit("detail", {"key": "dt_waiting", "m": rem_min})
                 time.sleep(0.5)
             if self.stop.is_set():
                 break
+            if kicked_to_lobby:
+                self.wait(1.5)
+                continue
 
             self.enter_busy()
+            recovered_to_lobby = False
             try:
-                with self.lock:
-                    self.release_all()
-                    if self.check_target_window_active():
-                        send_key_hw("esc", True)
-                        time.sleep(0.08)
-                        send_key_hw("esc", False)
-                self.wait(0.8)
+                if self.is_target_focused():
+                    g_pre = self.frame()
+                    if g_pre is not None and g_pre.max() > 25:
+                        if self.dismiss_error_dialog(g_pre, self._bgr_for_gray(g_pre)):
+                            recovered_to_lobby = True
 
-                if not self.click("menu_button", "Menu", timeout=18.0):
-                    if self.stop.is_set():
-                        break
-                    self.app.emit("log", {"key": "log_retry_esc"})
+                if not recovered_to_lobby:
                     with self.lock:
+                        self.release_all()
                         if self.check_target_window_active():
-                            self.tap_key("esc", hold_s=0.08)
-                    if not self.click("menu_button", "Menu", timeout=15.0):
-                        continue
-                if not self.click("return_lobby", "Return to Lobby", timeout=25.0):
-                    continue
-                self.wait(3.0)
+                            send_key_hw("esc", True)
+                            time.sleep(0.08)
+                            send_key_hw("esc", False)
+                    self.wait(0.8)
+
+                    if not self.click("menu_button", "Menu", timeout=18.0):
+                        if self.stop.is_set():
+                            break
+                        if time.monotonic() < self._recover_lobby_until:
+                            recovered_to_lobby = True
+                        else:
+                            self.app.emit("log", {"key": "log_retry_esc"})
+                            with self.lock:
+                                if self.check_target_window_active():
+                                    self.tap_key("esc", hold_s=0.08)
+                            if not self.click("menu_button", "Menu", timeout=15.0):
+                                if time.monotonic() < self._recover_lobby_until:
+                                    recovered_to_lobby = True
+                                else:
+                                    continue
+                    if not recovered_to_lobby and not self.click("return_lobby", "Return to Lobby", timeout=25.0):
+                        if time.monotonic() < self._recover_lobby_until:
+                            recovered_to_lobby = True
+                        else:
+                            continue
+                self.wait(1.5 if recovered_to_lobby else 3.0)
             finally:
                 self.exit_busy()
 
