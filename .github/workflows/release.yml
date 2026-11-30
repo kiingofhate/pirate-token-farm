@@ -65,7 +65,8 @@ jobs:
           Compress-Archive -Path "$portDir\*" -DestinationPath $zipOut -Force
           Remove-Item "release_out\portable" -Recurse -Force
 
-          Get-ChildItem release_out\* | ForEach-Object {
+          $releaseFiles = Get-ChildItem release_out\*.exe, release_out\*.zip
+          $releaseFiles | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           } | Set-Content -Encoding utf8 "release_out\SHA256SUMS.txt"

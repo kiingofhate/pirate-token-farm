@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import importlib.util
 import json
 import math
 import os
@@ -49,6 +50,11 @@ except Exception:
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 kernel32 = ctypes.windll.kernel32
+k32_err = ctypes.WinDLL("kernel32", use_last_error=True)
+try:
+    dwmapi = ctypes.windll.dwmapi
+except Exception:
+    dwmapi = None
 try:
     winmm = ctypes.WinDLL("winmm", use_last_error=True)
     winmm.timeBeginPeriod.argtypes = [wintypes.UINT]
@@ -131,6 +137,14 @@ try:
     user32.MonitorFromWindow.restype = wintypes.HMONITOR
     user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
     user32.GetMonitorInfoW.restype = wintypes.BOOL
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.restype = wintypes.BOOL
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.ClientToScreen.restype = wintypes.BOOL
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
     user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     user32.SetCursorPos.restype = wintypes.BOOL
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
@@ -147,6 +161,15 @@ try:
     user32.ShowWindow.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
+    if dwmapi is not None:
+        dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+    k32_err.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32_err.CreateMutexW.restype = wintypes.HANDLE
+    k32_err.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    k32_err.OpenMutexW.restype = wintypes.HANDLE
+    k32_err.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32_err.CloseHandle.restype = wintypes.BOOL
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.CreateMutexW.restype = wintypes.HANDLE
     kernel32.GetLastError.argtypes = []
@@ -221,12 +244,57 @@ RESERVED_HOTKEYS = {"w", "a", "s", "d", "space", "ctrl", "shift", "esc", "escape
 # Map Tk/VK key names to keyboard-library compatible names or hardware scan codes
 KB_HOTKEY_MAP: dict[str, str | int] = {
     "page_up": "page up", "page_down": "page down", "pageup": "page up", "pagedown": "page down",
-    "kp_multiply": "*", "kp_add": "add", "kp_subtract": "subtract",
-    "kp_decimal": "decimal", "kp_divide": "slash",
+    "kp_multiply": 0x37, "kp_add": 0x4E, "kp_subtract": 0x4A,
+    "kp_decimal": 0x53, "kp_divide": 0x35,
     "kp_0": 0x52, "kp_1": 0x4F, "kp_2": 0x50, "kp_3": 0x51, "kp_4": 0x4B,
     "kp_5": 0x4C, "kp_6": 0x4D, "kp_7": 0x47, "kp_8": 0x48, "kp_9": 0x49,
-    "grave": 0x29, "minus": "-", "equal": "=", "bracketleft": 0x1A, "bracketright": 0x1B,
-    "backslash": "\\", "semicolon": ";", "apostrophe": 0x28, "comma": ",", "period": ".", "slash": "/",
+    "grave": 0x29, "minus": 0x0C, "equal": 0x0D, "bracketleft": 0x1A, "bracketright": 0x1B,
+    "backslash": 0x2B, "semicolon": 0x27, "apostrophe": 0x28, "comma": 0x33, "period": 0x34, "slash": 0x35,
+    "1": 0x02, "2": 0x03, "3": 0x04, "4": 0x05, "5": 0x06,
+    "6": 0x07, "7": 0x08, "8": 0x09, "9": 0x0A, "0": 0x0B,
+    "a": 0x1E, "b": 0x30, "c": 0x2E, "d": 0x20, "e": 0x12, "f": 0x21, "g": 0x22,
+    "h": 0x23, "i": 0x17, "j": 0x24, "k": 0x25, "l": 0x26, "m": 0x32, "n": 0x31,
+    "o": 0x18, "p": 0x19, "q": 0x10, "r": 0x13, "s": 0x1F, "t": 0x14, "u": 0x16,
+    "v": 0x2F, "w": 0x11, "x": 0x2D, "y": 0x15, "z": 0x2C,
+}
+
+# 11 shared 1-byte scan codes between Numpad & Navigation/OEM keys (own_vk, rival_vk)
+_SCAN_CONFLICT_VK_PAIRS: dict[str, tuple[int, int]] = {
+    "kp_0": (0x60, 0x2D), "insert": (0x2D, 0x60),
+    "kp_decimal": (0x6E, 0x2E), "delete": (0x2E, 0x6E),
+    "kp_1": (0x61, 0x23), "end": (0x23, 0x61),
+    "kp_2": (0x62, 0x28), "down": (0x28, 0x62),
+    "kp_3": (0x63, 0x22), "page_down": (0x22, 0x63), "pagedown": (0x22, 0x63),
+    "kp_4": (0x64, 0x25), "left": (0x25, 0x64),
+    "kp_6": (0x66, 0x27), "right": (0x27, 0x66),
+    "kp_7": (0x67, 0x24), "home": (0x24, 0x67),
+    "kp_8": (0x68, 0x26), "up": (0x26, 0x68),
+    "kp_9": (0x69, 0x21), "page_up": (0x21, 0x69), "pageup": (0x21, 0x69),
+    "kp_divide": (0x6F, 0xBF), "slash": (0xBF, 0x6F),
+}
+
+_HOTKEY_LABEL_ALIASES: dict[str, str] = {
+    "page_up": "PGUP", "pageup": "PGUP",
+    "page_down": "PGDN", "pagedown": "PGDN",
+    "backspace": "BKSP",
+    "insert": "INS",
+    "delete": "DEL",
+    "kp_multiply": "NUM*",
+    "kp_add": "NUM+",
+    "kp_subtract": "NUM-",
+    "kp_decimal": "NUM.",
+    "kp_divide": "NUM/",
+    "bracketleft": "[",
+    "bracketright": "]",
+    "backslash": "\\",
+    "semicolon": ";",
+    "apostrophe": "'",
+    "comma": ",",
+    "period": ".",
+    "slash": "/",
+    "grave": "~",
+    "minus": "-",
+    "equal": "=",
 }
 
 
@@ -234,6 +302,37 @@ def kb_hotkey_spec(kname: str) -> str | int:
     """Translate internal key name into a valid keyboard.add_hotkey key or scan-code spec."""
     kl = str(kname).strip().lower()
     return KB_HOTKEY_MAP.get(kl, kl)
+
+
+def format_hotkey_label(key: str) -> str:
+    """Format an internal key name into a compact UI label fitting bind/CTA buttons."""
+    kl = str(key).strip().lower()
+    if kl in _HOTKEY_LABEL_ALIASES:
+        return _HOTKEY_LABEL_ALIASES[kl]
+    if kl.startswith("kp_") and len(kl) == 4 and kl[3].isdigit():
+        return f"NUM{kl[3]}"
+    return kl.upper()
+
+
+def _hotkey_modifiers_or_conflict_active(kname: str) -> bool:
+    """Reject modified chords (Ctrl/Shift/Alt/Win+Key) and shared scan-code opposite-cluster keys."""
+    for mvk in (0x10, 0x11, 0x12, 0x5B, 0x5C):
+        try:
+            if bool(user32.GetAsyncKeyState(mvk) & 0x8000):
+                return True
+        except Exception:
+            pass
+    pair = _SCAN_CONFLICT_VK_PAIRS.get(str(kname).strip().lower())
+    if pair is not None:
+        own_vk, rival_vk = pair
+        try:
+            own_down = bool(user32.GetAsyncKeyState(own_vk) & 0x8000)
+            rival_down = bool(user32.GetAsyncKeyState(rival_vk) & 0x8000)
+            if rival_down and not own_down:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def is_admin() -> bool:
@@ -262,12 +361,12 @@ def send_key_hw(key: str, down: bool) -> None:
     if not vk and not scan:
         vk = VK_BY_NAME.get(kl, 0)
         if vk:
-            scan = int(user32.MapVirtualKeyW(vk, 0))
+            scan = int(user32.MapVirtualKeyW(vk, 4)) or int(user32.MapVirtualKeyW(vk, 0))
     if not vk and not scan:
         return
 
     flags = KEYEVENTF_SCANCODE | (0 if down else KEYEVENTF_KEYUP)
-    if kl in EXTENDED_KEYS or scan >= 0xE000:
+    if kl in EXTENDED_KEYS or (scan >> 8) in (0xE0, 0xE1):
         flags |= KEYEVENTF_EXTENDEDKEY
     inp = INPUT()
     inp.type = INPUT_KEYBOARD
@@ -335,8 +434,14 @@ def click_screen_pos(x: int, y: int) -> None:
 
 
 def active_fortnite_hwnd(allow_any_window: bool = False) -> int | None:
-    """Return foreground HWND if Fortnite (or allowed window) is active and not minimized."""
+    """Return foreground HWND if Fortnite UnrealWindow (or allowed window) is active and not minimized."""
     hwnd = user32.GetForegroundWindow()
+    if not hwnd and not HEADLESS:
+        for _ in range(3):
+            time.sleep(0.012)
+            hwnd = user32.GetForegroundWindow()
+            if hwnd:
+                break
     if not hwnd or user32.IsIconic(hwnd):
         return None
     n = user32.GetWindowTextLengthW(hwnd)
@@ -347,15 +452,17 @@ def active_fortnite_hwnd(allow_any_window: bool = False) -> int | None:
         return None
     if allow_any_window:
         return int(hwnd)
-    if "fortnite" in title or "unreal" in title:
-        return int(hwnd)
     try:
         cbuf = ctypes.create_unicode_buffer(128)
-        if user32.GetClassNameW(hwnd, cbuf, 128):
-            if "unrealwindow" in cbuf.value.lower():
+        n_cls = user32.GetClassNameW(hwnd, cbuf, 128)
+        if n_cls > 0:
+            if "unrealwindow" in cbuf.value.lower() and "crash" not in title and "epic games" not in title:
                 return int(hwnd)
+            return None
     except Exception:
         pass
+    if title.strip() == "fortnite":
+        return int(hwnd)
     return None
 
 
@@ -388,9 +495,30 @@ def find_fortnite_hwnd() -> int | None:
 
 
 def monitor_rect_for_hwnd(hwnd: int | None, fallback: dict) -> dict:
-    """Resolve virtual desktop monitor rectangle containing hwnd for multi-monitor capture."""
+    """Resolve virtual desktop client-area (windowed) or monitor rectangle containing hwnd."""
     if hwnd:
         try:
+            crect = wintypes.RECT()
+            pt = wintypes.POINT(0, 0)
+            if user32.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(crect)) and user32.ClientToScreen(wintypes.HWND(hwnd), ctypes.byref(pt)):
+                cw = int(crect.right - crect.left)
+                ch = int(crect.bottom - crect.top)
+                if cw >= 320 and ch >= 200:
+                    cx0, cy0, cw_c, ch_c = int(pt.x), int(pt.y), cw, ch
+                    if not HEADLESS:
+                        vx = int(user32.GetSystemMetrics(76))
+                        vy = int(user32.GetSystemMetrics(77))
+                        vw = int(user32.GetSystemMetrics(78))
+                        vh = int(user32.GetSystemMetrics(79))
+                        if vw > 0 and vh > 0:
+                            ix0 = max(vx, cx0)
+                            iy0 = max(vy, cy0)
+                            ix1 = min(vx + vw, cx0 + cw_c)
+                            iy1 = min(vy + vh, cy0 + ch_c)
+                            cx0, cy0 = ix0, iy0
+                            cw_c, ch_c = ix1 - ix0, iy1 - iy0
+                    if cw_c >= 320 and ch_c >= 200:
+                        return {"left": cx0, "top": cy0, "width": cw_c, "height": ch_c}
             hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST)
             if hmon:
                 mi = MONITORINFO()
@@ -421,6 +549,7 @@ TEMPLATES = BUNDLE_DIR / "templates"
 ASSETS = BUNDLE_DIR / "assets"
 FONTS_DIR = BUNDLE_DIR / "fonts"
 CONFIG = ROOT / "settings.json"
+_DEFAULT_CONFIG = ROOT / "settings.json"
 HEADLESS = bool(os.environ.get("PIRATE_HEADLESS") or os.environ.get("OTBROS_HEADLESS"))
 
 WIN_W = 640
@@ -582,6 +711,8 @@ TEXT = {
         "log_m1_lobby_check": "Периодическая проверка режима в лобби (метод 1)",
         "dt_err_continue": "Окно ошибки · нажато «Продолжить»",
         "log_err_continue": "Обнаружена ошибка подключения · нажато «Продолжить», возврат в цикл",
+        "dt_reward_claim": "Награда · нажато «Получить»",
+        "log_reward_claim": "Экран награды закрыт · нажато «Получить», возврат в цикл",
     },
     "en": {
         "sub": "Fortnite Farming & Anti-AFK Assistant",
@@ -703,6 +834,8 @@ TEXT = {
         "log_m1_lobby_check": "Periodic lobby mode check (Method 1)",
         "dt_err_continue": "Error popup · clicked Continue",
         "log_err_continue": "Connection error popup dismissed · clicked Continue, resuming loop",
+        "dt_reward_claim": "Reward screen · clicked Claim",
+        "log_reward_claim": "Reward screen dismissed · clicked Claim, resuming loop",
     },
 }
 
@@ -729,6 +862,8 @@ TEMPLATE_NAMES = (
     "esc_done_en",
     "continue_btn",
     "continue_btn_en",
+    "claim_btn",
+    "claim_btn_en",
 )
 
 # Language aliases so RU and EN Fortnite clients work automatically under one logical key.
@@ -741,6 +876,7 @@ TEMPLATE_ALIASES: dict[str, tuple[str, ...]] = {
     "mode_solo": ("mode_solo", "mode_solo_en"),
     "esc_gotovo": ("esc_gotovo", "esc_done_en"),
     "continue_btn": ("continue_btn", "continue_btn_en"),
+    "claim_btn": ("claim_btn", "claim_btn_en"),
 }
 
 # Tight inner-core regions (y0, y1, x0, x1) strictly inside each button containing the text/icon,
@@ -757,6 +893,8 @@ CORE_BOXES: dict[str, tuple[int, int, int, int]] = {
     "esc_done_en": (16, 69, 20, 209),
     "continue_btn": (8, 33, 12, 160),
     "continue_btn_en": (8, 32, 32, 140),
+    "claim_btn": (6, 38, 12, 192),
+    "claim_btn_en": (6, 38, 50, 154),
 }
 
 # Post-match buttons that can appear either selected (yellow fill, dark text) or unselected (dark fill, light text)
@@ -767,6 +905,8 @@ DUAL_POLARITY_CORE: set[str] = {
     "return_lobby_en",
     "continue_btn",
     "continue_btn_en",
+    "claim_btn",
+    "claim_btn_en",
 }
 
 
@@ -785,7 +925,7 @@ class Matcher:
         self.scales = (
             1.00, 0.96, 1.04, 0.92, 1.08, 0.88, 1.12, 0.83, 1.17, 0.79, 1.22,
             0.75, 1.28, 0.71, 1.33, 0.67, 1.40, 0.63, 1.48, 0.59, 1.56, 0.55,
-            1.65, 0.50, 1.75, 1.88, 2.00, 2.15,
+            1.65, 0.50, 1.75, 1.88, 2.00, 2.15, 0.42, 0.35, 0.33,
         )
         self._raw_imgs: dict[str, np.ndarray] = {}
         self._raw_cores: dict[str, tuple[np.ndarray, int, int, int, int]] = {}
@@ -872,7 +1012,7 @@ class Matcher:
             est_w = gw / 1920.0
             est_min = min(est_h, est_w)
             est_max = max(est_h, est_w)
-            lo_sc = max(0.48, min(0.65, est_min * 0.58))
+            lo_sc = max(0.48 if gh >= 700 else 0.32, min(0.65, est_min * 0.58))
             hi_sc = min(2.20, max(1.35, est_max * 1.42))
             indexed = [
                 (idx, self.scales[idx])
@@ -916,6 +1056,16 @@ class Matcher:
                     _, max_v2, _, max_l2 = cv2.minMaxLoc(res_c2)
                     if max_v2 > 0.45:
                         coarse_hits.append((float(max_v2), idx, sc, int(max_l2[0]), int(max_l2[1])))
+                    if dual_pol and (-min_v) > 0.45:
+                        res_cn2 = res_c.copy()
+                        nry0 = max(0, min_l[1] - max(4, ch_c // 2))
+                        nry1 = min(res_cn2.shape[0], min_l[1] + max(4, ch_c // 2) + 1)
+                        nrx0 = max(0, min_l[0] - max(6, cw_c // 2))
+                        nrx1 = min(res_cn2.shape[1], min_l[0] + max(6, cw_c // 2) + 1)
+                        res_cn2[nry0:nry1, nrx0:nrx1] = 0.0
+                        min_v2, _, min_l2, _ = cv2.minMaxLoc(res_cn2)
+                        if (-min_v2) > 0.45:
+                            coarse_hits.append((float(-min_v2), idx, sc, int(min_l2[0]), int(min_l2[1])))
 
             # Prefer natural scale when coarse correlations are near-tied so 0.96x cannot preempt exact 1.00x
             coarse_hits.sort(
@@ -924,7 +1074,23 @@ class Matcher:
             )
             pad = max(24, c_div * 10)
             fine_limit = 4 if name.startswith("connecting") else 8
-            for cscore, idx, _sc, cx, cy in coarse_hits[:fine_limit]:
+            dedup_hits: list[tuple[float, int, float, int, int]] = []
+            for cscore, idx, sc, cx, cy in coarse_hits:
+                ctpl_s = self._coarse_tpl(prefix, raw_src, sc, c_div)
+                ch_s, cw_s = ctpl_s.shape[:2]
+                cluster_matches = sum(
+                    1
+                    for _, _, ssc, sx, sy in dedup_hits
+                    if abs(cx - sx) <= max(3, cw_s // 3)
+                    and abs(cy - sy) <= max(3, ch_s // 3)
+                    and abs(sc - ssc) <= 0.14
+                )
+                if cluster_matches >= 2:
+                    continue
+                dedup_hits.append((cscore, idx, sc, cx, cy))
+                if len(dedup_hits) >= fine_limit:
+                    break
+            for cscore, idx, _sc, cx, cy in dedup_hits:
                 if stop_event is not None and stop_event.is_set():
                     return -1.0, None
                 tpl, mask, w, h = variants[idx]
@@ -963,9 +1129,13 @@ class Matcher:
                             c_loc = c_min_l
                         if c_score > best:
                             best = c_score
-                            bx = max(0, int(x0 + c_loc[0] - ox))
-                            by = max(0, int(y0 + c_loc[1] - oy))
-                            box = (bx, by, int(fw), int(fh))
+                            raw_bx = int(x0 + c_loc[0] - ox)
+                            raw_by = int(y0 + c_loc[1] - oy)
+                            bx = max(0, raw_bx)
+                            by = max(0, raw_by)
+                            fw_adj = max(1, min(gw - bx, int(fw) - 2 * (bx - raw_bx)))
+                            fh_adj = max(1, min(gh - by, int(fh) - 2 * (by - raw_by)))
+                            box = (bx, by, fw_adj, fh_adj)
                 if best >= early_stop:
                     break
             if best >= threshold and box is not None:
@@ -1002,9 +1172,13 @@ class Matcher:
                         c_loc = c_min_l
                     if c_score > best:
                         best = c_score
-                        bx = max(0, int(c_loc[0] - ox))
-                        by = max(0, int(c_loc[1] - oy))
-                        box = (bx, by, int(fw), int(fh))
+                        raw_bx = int(c_loc[0] - ox)
+                        raw_by = int(c_loc[1] - oy)
+                        bx = max(0, raw_bx)
+                        by = max(0, raw_by)
+                        fw_adj = max(1, min(gw - bx, int(fw) - 2 * (bx - raw_bx)))
+                        fh_adj = max(1, min(gh - by, int(fh) - 2 * (by - raw_by)))
+                        box = (bx, by, fw_adj, fh_adj)
             if best >= early_stop:
                 break
         if best >= threshold and box is not None:
@@ -1076,6 +1250,36 @@ class Matcher:
 # Automation & Anti-AFK Engine (Thread-safe, synchronized, live-reactive)
 # ---------------------------------------------------------------------------
 _LOCAL_TOKEN_NOTIFIER = None
+if not getattr(sys, "frozen", False):
+    try:
+        _ptn_path = ROOT.parent / "pirate_token_tg_notifier.py"
+        if (
+            _ptn_path.is_file()
+            and (ROOT.parent / "pirate_token_ref.png").is_file()
+            and (ROOT.parent / "tg_client.py").is_file()
+        ):
+            _ptn_spec = importlib.util.spec_from_file_location("pirate_token_tg_notifier", str(_ptn_path))
+            if _ptn_spec is not None and _ptn_spec.loader is not None:
+                _ptn_mod = importlib.util.module_from_spec(_ptn_spec)
+                sys.modules[_ptn_spec.name] = _ptn_mod
+                _ptn_spec.loader.exec_module(_ptn_mod)
+                _LOCAL_TOKEN_NOTIFIER = _ptn_mod.get_notifier()
+    except Exception:
+        _LOCAL_TOKEN_NOTIFIER = None
+
+
+def _is_token_daemon_mutex_present() -> bool:
+    """Return True when the standalone local Telegram daemon mutex is active."""
+    if HEADLESS:
+        return False
+    try:
+        h = k32_err.OpenMutexW(0x00100000, False, "Local\\PirateTokenTgNotifierDaemonMutex_v2")
+        if h:
+            k32_err.CloseHandle(h)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 class Engine:
@@ -1085,7 +1289,7 @@ class Engine:
         self.stop = app.stop_event
         self.busy = app.busy_event
         self.lock = app.action_lock
-        self.matcher = Matcher()
+        self._matcher: Matcher | None = None
         self.fallback_mon = cap.monitors[1] if len(cap.monitors) > 1 else cap.monitors[0]
         self.monitor = dict(self.fallback_mon)
 
@@ -1119,8 +1323,19 @@ class Engine:
         self._busy_lock = threading.Lock()
         self._busy_count = 0
         self._frame_bgr_lock = threading.Lock()
-        self._frame_bgr_cache: deque[tuple[np.ndarray, np.ndarray]] = deque(maxlen=4)
+        self._frame_bgr_cache: deque[tuple[np.ndarray, np.ndarray]] = deque(maxlen=16)
         self._recover_lobby_until = 0.0
+        self._grab_fail_streak = 0
+
+    @property
+    def matcher(self) -> Matcher:
+        if self._matcher is None:
+            self._matcher = Matcher()
+        return self._matcher
+
+    @matcher.setter
+    def matcher(self, value: Matcher | None) -> None:
+        self._matcher = value
 
     def enter_busy(self) -> None:
         with self._busy_lock:
@@ -1212,11 +1427,26 @@ class Engine:
                     return cached_bgr
         return None
 
+    def _recreate_self_cap(self) -> None:
+        if HEADLESS:
+            return
+        try:
+            if self.cap is not None:
+                self.cap.close()
+        except Exception:
+            pass
+        try:
+            self.cap = mss.MSS()
+        except Exception:
+            pass
+
     def frame(self, cap: mss.base.MSSBase | None = None) -> np.ndarray | None:
         c = cap or self.cap
         mon = self.current_monitor()
         try:
             a = np.array(c.grab(mon))
+            if c is self.cap:
+                self._grab_fail_streak = 0
             if a.size == 0:
                 return None
             out = cv2.cvtColor(a, cv2.COLOR_BGRA2GRAY)
@@ -1225,6 +1455,11 @@ class Engine:
                 self._frame_bgr_cache.append((out, bgr))
             return out
         except Exception:
+            if c is self.cap:
+                self._grab_fail_streak += 1
+                if self._grab_fail_streak >= 3:
+                    self._grab_fail_streak = 0
+                    self._recreate_self_cap()
             return None
 
     def frame_color(self, cap: mss.base.MSSBase | None = None) -> tuple[np.ndarray, np.ndarray | None] | None:
@@ -1233,6 +1468,8 @@ class Engine:
         mon = self.current_monitor()
         try:
             a = np.array(c.grab(mon))
+            if c is self.cap:
+                self._grab_fail_streak = 0
             if a.size > 0:
                 out = cv2.cvtColor(a, cv2.COLOR_BGRA2GRAY)
                 bgr = cv2.cvtColor(a, cv2.COLOR_BGRA2BGR)
@@ -1240,7 +1477,11 @@ class Engine:
                     self._frame_bgr_cache.append((out, bgr))
                 return out, bgr
         except Exception:
-            pass
+            if c is self.cap:
+                self._grab_fail_streak += 1
+                if self._grab_fail_streak >= 3:
+                    self._grab_fail_streak = 0
+                    self._recreate_self_cap()
         gray = self.frame(cap)
         if gray is None:
             return None
@@ -1259,10 +1500,10 @@ class Engine:
         if k == "w":
             self.w_down = False
 
-    def tap_key(self, key: str, hold_s: float = 0.065) -> None:
+    def tap_key(self, key: str, hold_s: float = 0.065, allow_when_busy: bool = False) -> None:
         """Send a short press while tracking key in held_keys for cleanup."""
         with self.lock:
-            if self.stop.is_set():
+            if self.stop.is_set() or (not allow_when_busy and self.busy.is_set()) or not self.is_target_focused():
                 return
             self.key_down(key)
         end = time.monotonic() + hold_s
@@ -1290,6 +1531,8 @@ class Engine:
         with self.lock:
             cur = getattr(self, attr)
             if on and not cur:
+                if self.stop.is_set() or self.busy.is_set() or not self.is_target_focused():
+                    return
                 send_mouse_button(True, button)
                 setattr(self, attr, True)
             elif not on and cur:
@@ -1394,7 +1637,7 @@ class Engine:
 
     def do_jump_swing(self) -> None:
         """Mid-air jump + horizontal aim flick + pickaxe swing combo."""
-        if self.mouse_down or self.app.live("mouse") or not self._can_act():
+        if self.mouse_down or (self.app.live("swing") and self.app.live("mouse")) or not self._can_act():
             return
         self.center_cursor()
         self.app.emit("detail", {"key": "dt_jump_swing"})
@@ -1422,7 +1665,7 @@ class Engine:
             self.mouse_hold_set(False)
 
     def do_pickaxe_swing(self, allow_jump: bool = False) -> None:
-        if self.mouse_down or self.app.live("mouse"):
+        if self.mouse_down or (self.app.live("swing") and self.app.live("mouse")):
             return
         if allow_jump and self.app.live("human") and random.random() < 0.24:
             self.do_jump_swing()
@@ -1612,7 +1855,7 @@ class Engine:
 
     def do_rmb_peek(self) -> None:
         """Brief harmless right-click aim/ADS glance paired with horizontal camera tracking."""
-        if self.mouse_down or self.app.live("mouse") or not self._can_act():
+        if self.mouse_down or (self.app.live("swing") and self.app.live("mouse")) or not self._can_act():
             return
         self.center_cursor()
         self.app.emit("detail", {"key": "dt_rmb_peek"})
@@ -1751,11 +1994,250 @@ class Engine:
         """Locate the confirm button of a Fortnite error modal via RU/EN templates or structural HSV fallback."""
         if gray is None or gray.size == 0:
             return None
+        fh, fw = gray.shape[:2]
         _, box = self.matcher.find(gray, "continue_btn", threshold=0.82, stop_event=self.stop)
         if box is not None:
-            return box
+            bcx = (box[0] + box[2] * 0.5) / max(1, fw)
+            bcy = (box[1] + box[3] * 0.5) / max(1, fh)
+            if 0.22 <= bcx <= 0.78 and 0.25 <= bcy <= 0.88:
+                return box
         cur_bgr = bgr if bgr is not None else self._bgr_for_gray(gray)
         return self._detect_error_modal_button(gray, cur_bgr)
+
+    @staticmethod
+    def _is_synthetic_grayscale_bgr(bgr: np.ndarray | None) -> bool:
+        """Return True when a BGR buffer has identical B/G/R channels (grayscale test mock)."""
+        if bgr is None or bgr.ndim != 3 or bgr.shape[2] < 3 or bgr.size == 0:
+            return False
+        return bool(np.array_equal(bgr[:, :, 0], bgr[:, :, 1]) and np.array_equal(bgr[:, :, 1], bgr[:, :, 2]))
+
+    def find_reward_claim(
+        self,
+        gray: np.ndarray | None,
+        bgr: np.ndarray | None = None,
+    ) -> tuple[int, int, int, int] | None:
+        """Locate centered 'ПОЛУЧИТЬ' / 'CLAIM' button on Fortnite reward popups (RU/EN, gamepad, letterbox)."""
+        if gray is None or gray.size == 0:
+            return None
+        fh, fw = gray.shape[:2]
+        if fh < 200 or fw < 320:
+            return None
+
+        top_edge = max(1, int(fh * 0.08))
+        bot_edge = min(fh - 1, int(fh * 0.92))
+        if int(gray[:top_edge, :].max()) < 18 and int(gray[bot_edge:, :].max()) < 18:
+            active_rows = np.where(gray.max(axis=1) >= 22)[0]
+            if active_rows.size == 0:
+                return None
+            act_y0 = int(active_rows[0])
+            act_y1 = int(active_rows[-1]) + 1
+        else:
+            act_y0, act_y1 = 0, fh
+        act_h = act_y1 - act_y0
+        if act_h < 200:
+            return None
+
+        rx0 = int(fw * 0.28)
+        rx1 = int(fw * 0.72)
+        ry0 = act_y0 + int(act_h * 0.68)
+        ry1 = min(fh, act_y0 + int(act_h * 0.995))
+        if (ry1 - ry0) < 20 or (rx1 - rx0) < 40:
+            return None
+
+        roi = gray[ry0:ry1, rx0:rx1]
+        if act_h < 540:
+            roi_up = cv2.resize(roi, (roi.shape[1] * 2, roi.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
+            _, rbox_up = self.matcher.find(
+                roi_up, "claim_btn", threshold=0.80, stop_event=self.stop,
+                expected_scale=(act_h * 2.0) / 1080.0, is_roi=True,
+            )
+            rbox = (
+                (rbox_up[0] // 2, rbox_up[1] // 2, max(10, rbox_up[2] // 2), max(8, rbox_up[3] // 2))
+                if rbox_up is not None else None
+            )
+        else:
+            _, rbox = self.matcher.find(
+                roi, "claim_btn", threshold=0.80, stop_event=self.stop,
+                expected_scale=act_h / 1080.0, is_roi=True,
+            )
+
+        if rbox is not None:
+            bx, by, bw, bh = rx0 + rbox[0], ry0 + rbox[1], rbox[2], rbox[3]
+        elif abs((fw / float(act_h)) - (16.0 / 9.0)) > 0.04:
+            _, fbox = self.matcher.find(gray[act_y0:act_y1, :], "claim_btn", threshold=0.80, stop_event=self.stop)
+            if fbox is None:
+                return None
+            fcx = fbox[0] + fbox[2] * 0.5
+            fcy = act_y0 + fbox[1] + fbox[3] * 0.5
+            if not (rx0 <= fcx <= rx1 and ry0 <= fcy <= ry1):
+                return None
+            bx, by, bw, bh = fbox[0], act_y0 + fbox[1], fbox[2], fbox[3]
+        else:
+            return None
+
+        px0 = max(0, bx - max(12, int(bw * 0.55)))
+        px1 = min(fw, bx + bw + max(12, int(bw * 0.45)))
+        py0 = max(0, by - max(6, bh // 3))
+        py1 = min(fh, by + bh + max(6, bh // 3))
+        pill = gray[py0:py1, px0:px1]
+        if pill.size == 0:
+            return None
+
+        light_pill = float((pill >= 170).mean()) >= 0.30 and float((pill <= 125).mean()) >= 0.015
+        dark_pill = float((pill <= 95).mean()) >= 0.30 and float((pill >= 165).mean()) >= 0.015
+        if not (light_pill or dark_pill) or (int(pill.max()) - int(pill.min())) < 65:
+            return None
+
+        if float((pill >= 175).mean()) >= 0.30:
+            thr_p = 205 if int(pill.max()) >= 225 else 175
+            mask_p = cv2.morphologyEx((pill >= thr_p).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+            num_l, _, stats_p, _ = cv2.connectedComponentsWithStats(mask_p)
+            pt_x = min(pill.shape[1] - 1, max(0, bx + bw // 2 - px0))
+            pt_y = min(pill.shape[0] - 1, max(0, by + bh // 2 - py0))
+            for k in range(1, num_l):
+                cx_p, cy_p, cw_p, ch_p, _ = [int(v) for v in stats_p[k]]
+                if cx_p <= pt_x < (cx_p + cw_p) and cy_p <= pt_y < (cy_p + ch_p):
+                    if cy_p == 0 and (cy_p + ch_p) >= pill.shape[0]:
+                        continue
+                    if int(0.55 * bw) <= cw_p <= int(2.6 * bw) and int(0.55 * bh) <= ch_p <= int(2.2 * bh):
+                        return (px0 + cx_p, py0 + cy_p, cw_p, ch_p)
+        return (bx, by, bw, bh)
+
+    def dismiss_reward_claim(
+        self,
+        gray: np.ndarray | None = None,
+        bgr: np.ndarray | None = None,
+        mark_lobby_recovery: bool = True,
+    ) -> bool:
+        """
+        Save any Pirate Token drop screenshot first, click 'ПОЛУЧИТЬ' / 'CLAIM' across up to
+        4 consecutive reward pages, and resume gameplay or lobby recovery.
+        """
+        if self.stop.is_set() or not self.check_target_window_active():
+            return False
+        if (time.monotonic() - self._last_button_click_ts.get("claim_btn", -999.0)) < 1.4:
+            return False
+
+        cur_gray = gray if gray is not None else self.frame()
+        if cur_gray is None or cur_gray.size == 0:
+            return False
+        cur_bgr = bgr if bgr is not None else self._bgr_for_gray(cur_gray)
+        box = self.find_reward_claim(cur_gray, cur_bgr)
+        if box is None:
+            return False
+
+        def _showcase_sig(g: np.ndarray) -> np.ndarray:
+            fh_s, fw_s = g.shape[:2]
+            sy0 = max(0, int(fh_s * 0.22))
+            sy1 = min(fh_s, max(sy0 + 8, int(fh_s * 0.62)))
+            sx0 = max(0, int(fw_s * 0.32))
+            sx1 = min(fw_s, max(sx0 + 8, int(fw_s * 0.68)))
+            return cv2.resize(g[sy0:sy1, sx0:sx1], (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+        self.enter_busy()
+        try:
+            for page_idx in range(4):
+                if _LOCAL_TOKEN_NOTIFIER is not None and getattr(_LOCAL_TOKEN_NOTIFIER, "enabled", False):
+                    try:
+                        _LOCAL_TOKEN_NOTIFIER.check_and_notify(
+                            cur_gray, app=self.app, cap=self.cap, monitor=self.current_monitor(), force=True, bgr=cur_bgr
+                        )
+                    except TypeError:
+                        _LOCAL_TOKEN_NOTIFIER.check_and_notify(
+                            cur_gray, app=self.app, cap=self.cap, monitor=self.current_monitor(), force=True
+                        )
+                    except Exception:
+                        pass
+                elif not HEADLESS and _is_token_daemon_mutex_present() and page_idx == 0:
+                    for _ in range(17):
+                        if self.stop.wait(0.05):
+                            return False
+
+                prev_sig = _showcase_sig(cur_gray)
+                mon = self.current_monitor()
+                px = mon["left"] + box[0] + box[2] // 2
+                py = mon["top"] + box[1] + box[3] // 2
+                with self.lock:
+                    if self.stop.is_set() or not self.check_target_window_active():
+                        return False
+                    self.release_all()
+                    click_screen_pos(px, py)
+                    self.center_cursor()
+                    now_c = time.monotonic()
+                    self._last_button_click_ts["claim_btn"] = now_c
+                    self.lmb_safe_after = max(self.lmb_safe_after, now_c + 7.5)
+                    self.next_swing = max(self.next_swing, now_c + random.uniform(7.5, 11.0))
+                    if mark_lobby_recovery:
+                        self._recover_lobby_until = max(self._recover_lobby_until, now_c + 90.0)
+                    if page_idx == 0:
+                        self.app.emit("detail", {"key": "dt_reward_claim"})
+                        self.app.emit("log", {"key": "log_reward_claim"})
+
+                poll_start = time.monotonic()
+                poll_end = poll_start + 2.2
+                retried = False
+                advanced_page = False
+                rbox = None
+                while time.monotonic() < poll_end:
+                    if self.stop.is_set() or not self.check_target_window_active():
+                        return False
+                    time.sleep(0.25)
+                    if self.stop.is_set() or not self.check_target_window_active():
+                        return False
+                    g_after = self.frame()
+                    if g_after is None:
+                        rbox = None
+                        break
+                    b_after = self._bgr_for_gray(g_after)
+                    rbox = self.find_reward_claim(g_after, b_after)
+                    if rbox is None:
+                        break
+                    if g_after.shape[:2] == cur_gray.shape[:2] and float(np.abs(_showcase_sig(g_after) - prev_sig).mean()) >= 6.0:
+                        cur_gray = g_after
+                        cur_bgr = b_after
+                        box = rbox
+                        advanced_page = True
+                        break
+                    if not retried and (time.monotonic() - poll_start) >= 1.1:
+                        retried = True
+                        mon_r = self.current_monitor()
+                        rpx = mon_r["left"] + rbox[0] + rbox[2] // 2
+                        rpy = mon_r["top"] + rbox[1] + rbox[3] // 2
+                        with self.lock:
+                            if self.stop.is_set() or not self.check_target_window_active():
+                                return False
+                            click_screen_pos(rpx, rpy)
+                            self.center_cursor()
+                            now_r = time.monotonic()
+                            self._last_button_click_ts["claim_btn"] = now_r
+                            if mark_lobby_recovery:
+                                self._recover_lobby_until = max(self._recover_lobby_until, now_r + 90.0)
+
+                if advanced_page:
+                    continue
+                if rbox is not None:
+                    self.tap_key("esc", hold_s=0.08, allow_when_busy=True)
+                    break
+
+                for _ in range(3):
+                    if self.stop.is_set():
+                        return False
+                    time.sleep(0.15)
+                if not self.check_target_window_active():
+                    return False
+                g_next = self.frame()
+                if g_next is not None:
+                    b_next = self._bgr_for_gray(g_next)
+                    next_box = self.find_reward_claim(g_next, b_next)
+                    if next_box is not None:
+                        cur_gray = g_next
+                        cur_bgr = b_next
+                        box = next_box
+                        continue
+                break
+            return True
+        finally:
+            self.exit_busy()
 
     def dismiss_error_dialog(
         self,
@@ -1842,8 +2324,10 @@ class Engine:
 
     @staticmethod
     def _is_yellow_play_box(bgr: np.ndarray | None, box: tuple[int, int, int, int]) -> bool:
-        """Return True unless a real saturated color frame clearly shows non-yellow (e.g. Cancel/Loading)."""
+        """Return True unless a real color frame clearly shows non-yellow (e.g. Cancel/Loading)."""
         if bgr is None or bgr.size == 0:
+            return True
+        if Engine._is_synthetic_grayscale_bgr(bgr):
             return True
         bx, by, bw, bh = box
         fh, fw = bgr.shape[:2]
@@ -1853,11 +2337,9 @@ class Engine:
             return True
         roi = bgr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        if float((hsv[:, :, 1] >= 45).mean()) < 0.12:
-            return True
         yel = float(
-            ((hsv[:, :, 0] >= 18) & (hsv[:, :, 0] <= 42)
-             & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 140)).mean()
+            ((hsv[:, :, 0] >= 12) & (hsv[:, :, 0] <= 46)
+             & (hsv[:, :, 1] >= 75) & (hsv[:, :, 2] >= 135)).mean()
         )
         return yel >= 0.35
 
@@ -1969,6 +2451,16 @@ class Engine:
                 if name in ("play_button", "play_again"):
                     start = time.monotonic()
                 continue
+            if name != "claim_btn" and self.dismiss_reward_claim(gray, bgr_cur):
+                if name in ("play_button", "play_again"):
+                    start = time.monotonic()
+                    continue
+                if name in ("menu_button", "return_lobby"):
+                    g_chk = self.frame()
+                    if g_chk is not None and self.matcher.find(g_chk, "play_button", stop_event=self.stop)[1] is not None:
+                        return False
+                    start = time.monotonic()
+                continue
             if timeout is not None and (time.monotonic() - start) >= timeout:
                 return False
             time.sleep(0.16)
@@ -2009,241 +2501,269 @@ class Engine:
         next_vision_check = 0.0
         action_visible = False
 
+        local_cap = None
+        local_grab_fails = 0
         try:
             if self.is_target_focused() and not self.busy.is_set():
                 self.center_cursor()
-            with mss.MSS() as local_cap:
-                while not self.stop.is_set():
-                    use_imm = bool(self.app.live("immediate"))
-                    use_human = bool(self.app.live("human"))
-                    use_swing = bool(self.app.live("swing"))
-                    use_mouse = bool(self.app.live("mouse"))
-                    use_space = bool(self.app.live("space"))
-                    use_walk = bool(self.app.live("walk"))
-                    use_stand = bool(self.app.live("stand"))
-                    use_safe = bool(self.app.live("safe"))
+            local_cap = mss.MSS()
+            while not self.stop.is_set():
+                use_imm = bool(self.app.live("immediate"))
+                use_human = bool(self.app.live("human"))
+                use_swing = bool(self.app.live("swing"))
+                use_mouse = bool(self.app.live("mouse"))
+                eff_mouse = bool(use_swing and use_mouse)
+                use_space = bool(self.app.live("space"))
+                use_walk = bool(self.app.live("walk"))
+                use_stand = bool(self.app.live("stand"))
 
-                    if not (use_human or use_swing or use_space or use_walk or use_mouse):
-                        self.release_all()
-                        time.sleep(0.2)
-                        continue
+                if not (use_human or use_swing or use_space or use_walk):
+                    self.release_all()
+                    time.sleep(0.2)
+                    continue
 
-                    if self.busy.is_set():
-                        self.release_all()
-                        time.sleep(0.08)
-                        continue
+                if self.busy.is_set():
+                    self.release_all()
+                    time.sleep(0.08)
+                    continue
 
-                    if not self.check_target_window_active():
-                        self.release_all()
-                        if self.stop.is_set():
-                            break
-                        time.sleep(0.16)
-                        continue
+                if not self.check_target_window_active():
+                    self.release_all()
+                    if self.stop.is_set():
+                        break
+                    time.sleep(0.16)
+                    continue
 
-                    now = time.monotonic()
-                    if method == 0:
-                        action_visible = False
-                    elif now >= next_vision_check:
-                        next_vision_check = now + 0.85
-                        gray = self.frame(local_cap) if self.is_target_focused() else None
-                        bgr_loop = self._bgr_for_gray(gray)
-                        if method == 1:
-                            buttons = ["play_again", "return_lobby", "play_button"] if use_safe else ["play_again", "return_lobby"]
+                now = time.monotonic()
+                if method == 0:
+                    action_visible = False
+                elif now >= next_vision_check:
+                    next_vision_check = now + 0.85
+                    if self.is_target_focused():
+                        gray = self.frame(local_cap)
+                        if gray is None and not HEADLESS:
+                            local_grab_fails += 1
+                            if local_grab_fails >= 3:
+                                local_grab_fails = 0
+                                try:
+                                    if local_cap is not None:
+                                        local_cap.close()
+                                except Exception:
+                                    pass
+                                try:
+                                    local_cap = mss.MSS()
+                                except Exception:
+                                    local_cap = None
                         else:
-                            buttons = ["play_button", "menu_button", "return_lobby", "esc_gotovo"]
-
-                        action_visible = False
-                        if gray is not None:
-                            for bname in buttons:
-                                _, bbox = self.matcher.find(gray, bname, stop_event=self.stop)
-                                if bbox is not None or self.stop.is_set():
-                                    action_visible = (bbox is not None)
-                                    break
-                            if not action_visible and not self.stop.is_set():
-                                if self.find_error_continue(gray, bgr_loop) is not None:
-                                    action_visible = True
-
-                        if gray is not None and not use_imm and not self.stop.is_set():
-                            _, cbox = self.matcher.find(gray, "connecting", 0.72, stop_event=self.stop)
-                            connecting_now = cbox is not None
-                            if not connecting_now:
-                                connecting_was_absent = True
-                            elif connecting_was_absent:
-                                connecting_was_absent = False
-                                afk_active = True
-                                blocked_until_reconnect = False
-                                self.app.emit("log", {"key": "log_conn"})
-
-                    if action_visible:
-                        self.release_all()
-                        self.center_cursor()
-                        now_vis = time.monotonic()
-                        self.lmb_safe_after = max(self.lmb_safe_after, now_vis + 7.0)
-                        self.next_swing = max(self.next_swing, now_vis + random.uniform(7.0, 10.5))
-                        if not use_imm and method != 0:
-                            afk_active = False
-                            blocked_until_reconnect = True
-                        time.sleep(0.22)
-                        continue
-
-                    if use_imm or method == 0:
-                        afk_active = True
-                        blocked_until_reconnect = False
-
-                    if not afk_active or blocked_until_reconnect or not self.check_target_window_active():
-                        self.release_all()
-                        if self.stop.is_set():
-                            break
-                        time.sleep(0.16)
-                        continue
-
-                    now = time.monotonic()
-                    if now >= self.next_recenter:
-                        self.center_cursor()
-                        self.next_recenter = now + 1.2
-
-                    # 1. Pickaxe hold or randomized human swings (guarded by lmb_safe_after & centered cursor)
-                    if now < self.lmb_safe_after:
-                        self.mouse_hold_set(False)
-                    elif use_mouse:
-                        if not self.mouse_down:
-                            self.center_cursor()
-                            self.mouse_hold_set(True)
-                            self.app.emit("detail", {"key": "dt_mouse_hold"})
+                            local_grab_fails = 0
                     else:
-                        self.mouse_hold_set(False)
-                        if use_swing and now >= self.next_swing:
-                            self.center_cursor()
-                            self.do_pickaxe_swing(allow_jump=use_space)
-                            self.next_swing = time.monotonic() + self._next_rhythm_delay(2.8, 10.5)
+                        gray = None
+                    bgr_loop = self._bgr_for_gray(gray)
+                    if method == 1:
+                        buttons = ["play_again", "return_lobby", "play_button", "esc_gotovo"]
+                    else:
+                        buttons = ["play_button", "menu_button", "return_lobby", "esc_gotovo"]
 
-                    # 2. Random jumps (Space)
-                    now = time.monotonic()
-                    if use_space and now >= self.next_space:
+                    action_visible = False
+                    if gray is not None:
+                        for bname in buttons:
+                            _, bbox = self.matcher.find(gray, bname, stop_event=self.stop)
+                            if bbox is not None or self.stop.is_set():
+                                action_visible = (bbox is not None)
+                                break
+                        if not action_visible and not self.stop.is_set():
+                            if (
+                                self.find_error_continue(gray, bgr_loop) is not None
+                                or self.find_reward_claim(gray, bgr_loop) is not None
+                            ):
+                                action_visible = True
+
+                    if gray is not None and not use_imm and not self.stop.is_set():
+                        _, cbox = self.matcher.find(gray, "connecting", 0.72, stop_event=self.stop)
+                        connecting_now = cbox is not None
+                        if not connecting_now:
+                            connecting_was_absent = True
+                        elif connecting_was_absent:
+                            connecting_was_absent = False
+                            afk_active = True
+                            blocked_until_reconnect = False
+                            self.app.emit("log", {"key": "log_conn"})
+
+                if action_visible:
+                    self.release_all()
+                    self.center_cursor()
+                    now_vis = time.monotonic()
+                    self.lmb_safe_after = max(self.lmb_safe_after, now_vis + 7.0)
+                    self.next_swing = max(self.next_swing, now_vis + random.uniform(7.0, 10.5))
+                    if not use_imm and method != 0:
+                        afk_active = False
+                        blocked_until_reconnect = True
+                    time.sleep(0.22)
+                    continue
+
+                if use_imm or method == 0:
+                    afk_active = True
+                    blocked_until_reconnect = False
+
+                if not afk_active or blocked_until_reconnect or not self.check_target_window_active():
+                    self.release_all()
+                    if self.stop.is_set():
+                        break
+                    time.sleep(0.16)
+                    continue
+
+                now = time.monotonic()
+                if now >= self.next_recenter:
+                    self.center_cursor()
+                    self.next_recenter = now + 1.2
+
+                # 1. Pickaxe hold or randomized human swings (guarded by lmb_safe_after & centered cursor)
+                if now < self.lmb_safe_after:
+                    self.mouse_hold_set(False)
+                elif eff_mouse:
+                    if not self.mouse_down:
+                        self.center_cursor()
+                        self.mouse_hold_set(True)
+                        self.app.emit("detail", {"key": "dt_mouse_hold"})
+                else:
+                    self.mouse_hold_set(False)
+                    if use_swing and now >= self.next_swing:
+                        self.center_cursor()
+                        self.do_pickaxe_swing(allow_jump=use_space)
+                        self.next_swing = time.monotonic() + self._next_rhythm_delay(2.8, 10.5)
+
+                # 2. Random jumps (Space)
+                now = time.monotonic()
+                if use_space and now >= self.next_space:
+                    if self._can_act():
+                        self.tap_key("space", hold_s=random.uniform(0.055, 0.11))
+                        self.app.emit("detail", {"key": "dt_space"})
+                        self.app.emit("log", {"key": "dt_space"})
+                    if random.random() < 0.22 and self.anti_sleep(random.uniform(0.72, 1.15)):
                         if self._can_act():
-                            self.tap_key("space", hold_s=random.uniform(0.055, 0.11))
-                            self.app.emit("detail", {"key": "dt_space"})
-                            self.app.emit("log", {"key": "dt_space"})
-                        if random.random() < 0.22 and self.anti_sleep(random.uniform(0.72, 1.15)):
-                            if self._can_act():
-                                self.tap_key("space", hold_s=random.uniform(0.055, 0.10))
-                        self.next_space = time.monotonic() + self._next_rhythm_delay(2.4, 10.5)
+                            self.tap_key("space", hold_s=random.uniform(0.055, 0.10))
+                    self.next_space = time.monotonic() + self._next_rhythm_delay(2.4, 10.5)
 
-                    # 3. Anti-AFK camera look, micro-drift & non-periodic tactical maneuvers
-                    if use_human:
-                        now = time.monotonic()
-                        is_standing = (wstate == "stand")
-                        if now >= self.next_look:
-                            self.human_look()
-                            after_look = time.monotonic()
-                            self.next_look = after_look + self._next_rhythm_delay(1.3, 4.2, burst_chance=0.26)
-                            self.next_idle_drift = max(self.next_idle_drift, after_look + random.uniform(1.0, 2.4))
-                        elif now >= self.next_idle_drift and (is_standing or move_tag == "pause"):
-                            self.idle_micro_fidget()
-                            self.next_idle_drift = time.monotonic() + random.uniform(1.2, 3.2)
-
-                        now = time.monotonic()
-                        if not is_standing and now >= self.next_slide:
-                            self.do_slide_burst(allow_jump=use_space)
-                            after = time.monotonic()
-                            self.next_slide = after + self._next_rhythm_delay(10.0, 24.0)
-                            wstate = "walk"
-                            move_tag = ""
-                            wend = after + random.uniform(0.05, 0.24)
-                        elif not is_standing and now >= self.next_wiggle:
-                            self.do_combat_wiggle()
-                            after = time.monotonic()
-                            self.next_wiggle = after + self._next_rhythm_delay(11.0, 26.0)
-                            wstate = "walk"
-                            move_tag = ""
-                            wend = after + random.uniform(0.05, 0.24)
-                        elif now >= self.next_crouch:
-                            if self._can_act():
-                                did_move = self.do_crouch_peek(allow_strafe=(not is_standing))
-                                after = time.monotonic()
-                                self.next_crouch = after + self._next_rhythm_delay(14.0, 34.0)
-                                if did_move:
-                                    wstate = "walk"
-                                    move_tag = ""
-                                    wend = after + random.uniform(0.06, 0.25)
-                            else:
-                                self.next_crouch = time.monotonic() + 2.0
-                        elif now >= self.next_rmb_peek and not use_mouse and not self.mouse_down:
-                            self.do_rmb_peek()
-                            self.next_rmb_peek = time.monotonic() + self._next_rhythm_delay(13.0, 30.0)
-
-                    # 4. Movement & turns
+                # 3. Anti-AFK camera look, micro-drift & non-periodic tactical maneuvers
+                if use_human:
                     now = time.monotonic()
-                    if use_human:
-                        if wstate == "init" or now >= wend:
-                            if wstate == "stand":
-                                self.set_move_keys(set())
-                                if use_walk:
-                                    self.turn_around()
-                            move_steps_count += 1
-                            if use_walk and use_stand and move_steps_count >= random.randint(6, 10):
-                                move_steps_count = 0
-                                wstate = "stand"
-                                self.set_move_keys(set())
-                                wend = time.monotonic() + random.uniform(14.0, 22.0)
-                                self.app.emit("detail", {"key": "dt_walk_stand"})
-                                self.app.emit("log", {"key": "dt_walk_stand"})
-                            else:
+                    is_standing = (wstate == "stand")
+                    if now >= self.next_look:
+                        self.human_look()
+                        after_look = time.monotonic()
+                        self.next_look = after_look + self._next_rhythm_delay(1.3, 4.2, burst_chance=0.26)
+                        self.next_idle_drift = max(self.next_idle_drift, after_look + random.uniform(1.0, 2.4))
+                    elif now >= self.next_idle_drift and (is_standing or move_tag == "pause"):
+                        self.idle_micro_fidget()
+                        self.next_idle_drift = time.monotonic() + random.uniform(1.2, 3.2)
+
+                    now = time.monotonic()
+                    if not is_standing and now >= self.next_slide:
+                        self.do_slide_burst(allow_jump=use_space)
+                        after = time.monotonic()
+                        self.next_slide = after + self._next_rhythm_delay(10.0, 24.0)
+                        wstate = "walk"
+                        move_tag = ""
+                        wend = after + random.uniform(0.05, 0.24)
+                    elif not is_standing and now >= self.next_wiggle:
+                        self.do_combat_wiggle()
+                        after = time.monotonic()
+                        self.next_wiggle = after + self._next_rhythm_delay(11.0, 26.0)
+                        wstate = "walk"
+                        move_tag = ""
+                        wend = after + random.uniform(0.05, 0.24)
+                    elif now >= self.next_crouch:
+                        if self._can_act():
+                            did_move = self.do_crouch_peek(allow_strafe=(not is_standing))
+                            after = time.monotonic()
+                            self.next_crouch = after + self._next_rhythm_delay(14.0, 34.0)
+                            if did_move:
                                 wstate = "walk"
-                                move_tag, move_keys, dur = self._pick_human_move(move_tag)
-                                self.set_move_keys(move_keys)
-                                wend = time.monotonic() + dur
-                                label_keys = None if not move_keys else "+".join(k.upper() for k in sorted(move_keys))
-                                self.app.emit("detail", {"key": "dt_strafe", "keys": label_keys})
-                    elif use_walk:
-                        if wstate == "init" and now >= wend:
+                                move_tag = ""
+                                wend = after + random.uniform(0.06, 0.25)
+                        else:
+                            self.next_crouch = time.monotonic() + 2.0
+                    elif now >= self.next_rmb_peek and not eff_mouse and not self.mouse_down:
+                        self.do_rmb_peek()
+                        self.next_rmb_peek = time.monotonic() + self._next_rhythm_delay(13.0, 30.0)
+
+                # 4. Movement & turns
+                now = time.monotonic()
+                if use_human:
+                    if wstate == "init" or now >= wend:
+                        if wstate == "stand":
+                            self.set_move_keys(set())
+                            if use_walk:
+                                self.turn_around()
+                        move_steps_count += 1
+                        if use_walk and use_stand and move_steps_count >= random.randint(6, 10):
+                            move_steps_count = 0
+                            wstate = "stand"
+                            self.set_move_keys(set())
+                            wend = time.monotonic() + random.uniform(14.0, 22.0)
+                            self.app.emit("detail", {"key": "dt_walk_stand"})
+                            self.app.emit("log", {"key": "dt_walk_stand"})
+                        else:
                             wstate = "walk"
-                            wend = now + random.uniform(20.0, 45.0)
+                            move_tag, move_keys, dur = self._pick_human_move(move_tag)
+                            self.set_move_keys(move_keys)
+                            wend = time.monotonic() + dur
+                            label_keys = None if not move_keys else "+".join(k.upper() for k in sorted(move_keys))
+                            self.app.emit("detail", {"key": "dt_strafe", "keys": label_keys})
+                elif use_walk:
+                    if wstate == "init" and now >= wend:
+                        wstate = "walk"
+                        wend = now + random.uniform(20.0, 45.0)
+                        self.walk_hold(True)
+                    elif wstate == "walk":
+                        self.walk_hold(True)
+                        if now >= self.next_strafe:
+                            sk = random.choice(("a", "d"))
+                            self.tap_key(sk, hold_s=random.uniform(0.10, 0.24))
+                            if not self.busy.is_set() and self.is_target_focused():
+                                with self.lock:
+                                    send_mouse_rel(random.choice((-28, 28)), 0)
+                            self.next_strafe = now + random.uniform(4.5, 9.5)
+                        if now >= wend:
+                            self.walk_hold(False)
+                            wstate = "stand" if use_stand else "turn"
+                            wend = now + random.uniform(16.0, 24.0) if use_stand else now + random.uniform(0.15, 0.35)
+                    elif wstate == "stand":
+                        self.walk_hold(False)
+                        if now >= wend:
+                            wstate = "turn"
+                            wend = now + random.uniform(0.15, 0.35)
+                    elif wstate == "turn":
+                        self.walk_hold(False)
+                        if now >= wend:
+                            self.app.emit("detail", {"key": "dt_walk_turn"})
+                            self.app.emit("log", {"key": "dt_walk_turn"})
+                            if not self.busy.is_set() and self.is_target_focused():
+                                self.turn_around()
+                            wstate = "walk"
+                            wend = time.monotonic() + random.uniform(20.0, 48.0)
                             self.walk_hold(True)
-                        elif wstate == "walk":
-                            self.walk_hold(True)
-                            if now >= self.next_strafe:
-                                sk = random.choice(("a", "d"))
-                                self.tap_key(sk, hold_s=random.uniform(0.10, 0.24))
-                                if not self.busy.is_set() and self.is_target_focused():
-                                    with self.lock:
-                                        send_mouse_rel(random.choice((-28, 28)), 0)
-                                self.next_strafe = now + random.uniform(4.5, 9.5)
-                            if now >= wend:
-                                self.walk_hold(False)
-                                wstate = "stand" if use_stand else "turn"
-                                wend = now + random.uniform(16.0, 24.0) if use_stand else now + random.uniform(0.15, 0.35)
+
+                    if wstate != wstate_prev:
+                        wstate_prev = wstate
+                        if wstate == "walk":
+                            self.app.emit("detail", {"key": "dt_walk_go"})
+                            self.app.emit("log", {"key": "dt_walk_go"})
                         elif wstate == "stand":
-                            self.walk_hold(False)
-                            if now >= wend:
-                                wstate = "turn"
-                                wend = now + random.uniform(0.15, 0.35)
-                        elif wstate == "turn":
-                            self.walk_hold(False)
-                            if now >= wend:
-                                self.app.emit("detail", {"key": "dt_walk_turn"})
-                                self.app.emit("log", {"key": "dt_walk_turn"})
-                                if not self.busy.is_set() and self.is_target_focused():
-                                    self.turn_around()
-                                wstate = "walk"
-                                wend = time.monotonic() + random.uniform(20.0, 48.0)
-                                self.walk_hold(True)
+                            self.app.emit("detail", {"key": "dt_walk_stand"})
+                            self.app.emit("log", {"key": "dt_walk_stand"})
+                else:
+                    self.set_move_keys(set())
 
-                        if wstate != wstate_prev:
-                            wstate_prev = wstate
-                            if wstate == "walk":
-                                self.app.emit("detail", {"key": "dt_walk_go"})
-                                self.app.emit("log", {"key": "dt_walk_go"})
-                            elif wstate == "stand":
-                                self.app.emit("detail", {"key": "dt_walk_stand"})
-                                self.app.emit("log", {"key": "dt_walk_stand"})
-                    else:
-                        self.set_move_keys(set())
-
-                    time.sleep(0.06)
+                time.sleep(0.06)
         except Exception as e:
             self.app.emit("error", str(e))
         finally:
+            try:
+                if local_cap is not None:
+                    local_cap.close()
+            except Exception:
+                pass
             self.release_all()
 
     @staticmethod
@@ -2301,8 +2821,8 @@ class Engine:
                 if bar.size > 0:
                     bar_hsv = cv2.cvtColor(bar, cv2.COLOR_BGR2HSV)
                     icon_yels[idx] = float(
-                        ((bar_hsv[:, :, 0] >= 18) & (bar_hsv[:, :, 0] <= 42)
-                         & (bar_hsv[:, :, 1] >= 80) & (bar_hsv[:, :, 2] >= 120)).mean()
+                        ((bar_hsv[:, :, 0] >= 12) & (bar_hsv[:, :, 0] <= 46)
+                         & (bar_hsv[:, :, 1] >= 75) & (bar_hsv[:, :, 2] >= 120)).mean()
                     )
 
         c4x0 = max(0, int(round(gcx + 53.0 * sc)))
@@ -2347,18 +2867,16 @@ class Engine:
         fill_unlocked = (lbl_white >= 0.080) or (sw_bright >= 0.045)
 
         fill_is_on = False
-        if bgr is not None and bgr.shape[:2] == gray.shape[:2]:
+        if bgr is not None and bgr.shape[:2] == gray.shape[:2] and not Engine._is_synthetic_grayscale_bgr(bgr):
             sw_bgr = bgr[sy0:sy1, sx0:sx1]
             if sw_bgr.size > 0:
                 hsv = cv2.cvtColor(sw_bgr, cv2.COLOR_BGR2HSV)
-                sat_ratio = float((hsv[:, :, 1] >= 45).mean())
-                if sat_ratio >= 0.15:
-                    yel = float(
-                        ((hsv[:, :, 0] >= 18) & (hsv[:, :, 0] <= 42)
-                         & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 120)).mean()
-                    )
-                    fill_is_on = (yel >= 0.14) and (ne_white < 0.040)
-                    return solo_still_locked, squad_selected, fill_unlocked, fill_is_on
+                yel = float(
+                    ((hsv[:, :, 0] >= 12) & (hsv[:, :, 0] <= 46)
+                     & (hsv[:, :, 1] >= 75) & (hsv[:, :, 2] >= 120)).mean()
+                )
+                fill_is_on = (yel >= 0.14) and (ne_white < 0.040)
+                return solo_still_locked, squad_selected, fill_unlocked, fill_is_on
 
         if fill_unlocked:
             fill_is_on = ne_white < 0.040
@@ -2458,6 +2976,7 @@ class Engine:
             self.app.emit("log", {"key": "log_mode_solo_detected"})
 
             changed_any = False
+            verified_fixed = False
             for attempt in range(2):
                 if so_box is not None:
                     mx, my, mw, mh = so_box
@@ -2493,6 +3012,8 @@ class Engine:
                     _, g_box = self.matcher.find(gray_m, "esc_gotovo", threshold=0.75, stop_event=self.stop)
                     if g_box is not None:
                         break
+                    if self.dismiss_error_dialog(gray_m, bgr_m) or self.dismiss_reward_claim(gray_m, bgr_m):
+                        modal_deadline = max(modal_deadline, time.monotonic() + 2.5)
 
                 if g_box is None or gray_m is None:
                     return changed_any
@@ -2618,7 +3139,7 @@ class Engine:
                     else:
                         with self.lock:
                             if self.check_target_window_active():
-                                self.tap_key("esc", hold_s=0.09)
+                                self.tap_key("esc", hold_s=0.09, allow_when_busy=True)
 
                     close_deadline = time.monotonic() + 1.4
                     while not self.stop.is_set() and time.monotonic() < close_deadline:
@@ -2630,10 +3151,15 @@ class Engine:
                         if still_modal is None:
                             modal_closed = True
                             break
+                        if self.dismiss_error_dialog(fc_c[0], fc_c[1]) or self.dismiss_reward_claim(fc_c[0], fc_c[1]):
+                            modal_closed = True
+                            break
                     if modal_closed:
                         break
 
                 changed_any = True
+                if (not solo_locked) and squad_sel and fill_unlocked and fill_is_on and modal_closed:
+                    verified_fixed = True
                 time.sleep(0.35)
 
                 # 6. Post-close Lobby Re-Verification before Play
@@ -2645,10 +3171,15 @@ class Engine:
                 if pb_post is None:
                     break
                 ok_sq, has_pill_post, play_box, so_box, rx0, ry0 = self._lobby_mode_state(g_post, pb_post)
-                if ok_sq or (so_box is None and not has_pill_post) or attempt == 1:
+                if ok_sq or (so_box is None and not has_pill_post):
+                    verified_fixed = True
+                    break
+                if attempt == 1:
+                    verified_fixed = False
                     break
 
-            self.app.emit("log", {"key": "log_mode_squad_fixed"})
+            if verified_fixed:
+                self.app.emit("log", {"key": "log_mode_squad_fixed"})
             return changed_any
         finally:
             self.exit_busy()
@@ -2662,7 +3193,18 @@ class Engine:
         try:
             cur_gray = gray if gray is not None else self.frame()
             cur_bgr = self._bgr_for_gray(cur_gray) if cur_gray is not None else None
-            skip_exit_flow = cur_gray is not None and self.dismiss_error_dialog(cur_gray, cur_bgr)
+            dismissed_popup = cur_gray is not None and (
+                self.dismiss_error_dialog(cur_gray, cur_bgr) or self.dismiss_reward_claim(cur_gray, cur_bgr)
+            )
+            if dismissed_popup:
+                cur_gray = self.frame()
+                cur_bgr = self._bgr_for_gray(cur_gray) if cur_gray is not None else None
+            skip_exit_flow = dismissed_popup
+            if not skip_exit_flow and cur_gray is not None:
+                for lmk in ("play_button", "mode_solo", "mode_squad_fill", "mode_squad_fill_en", "connecting"):
+                    if self.matcher.find(cur_gray, lmk, stop_event=self.stop)[1] is not None:
+                        skip_exit_flow = True
+                        break
 
             if not skip_exit_flow:
                 direct_lobby = None
@@ -2670,8 +3212,6 @@ class Engine:
                     _, direct_lobby = self.matcher.find(cur_gray, "return_lobby", stop_event=self.stop)
                 if direct_lobby is not None and self.click("return_lobby", "Return to Lobby", timeout=4.0):
                     self.wait(3.0)
-                elif time.monotonic() < self._recover_lobby_until:
-                    skip_exit_flow = True
                 else:
                     with self.lock:
                         self.release_all()
@@ -2689,7 +3229,7 @@ class Engine:
                             self.app.emit("log", {"key": "log_retry_esc"})
                             with self.lock:
                                 if self.check_target_window_active():
-                                    self.tap_key("esc", hold_s=0.08)
+                                    self.tap_key("esc", hold_s=0.08, allow_when_busy=True)
                             if not self.click("menu_button", "Menu", timeout=15.0):
                                 if time.monotonic() < self._recover_lobby_until:
                                     skip_exit_flow = True
@@ -2715,7 +3255,7 @@ class Engine:
                 g_lob = self.frame()
                 if g_lob is not None:
                     b_lob = self._bgr_for_gray(g_lob)
-                    if self.dismiss_error_dialog(g_lob, b_lob):
+                    if self.dismiss_error_dialog(g_lob, b_lob) or self.dismiss_reward_claim(g_lob, b_lob):
                         continue
                     for bname in ("play_button", "mode_solo", "mode_squad_fill", "mode_squad_fill_en"):
                         _, bbox = self.matcher.find(g_lob, bname, stop_event=self.stop)
@@ -2743,6 +3283,8 @@ class Engine:
             bgr_m1 = self._bgr_for_gray(gray)
             if self.dismiss_error_dialog(gray, bgr_m1):
                 continue
+            if self.dismiss_reward_claim(gray, bgr_m1):
+                continue
             _, again = self.matcher.find(gray, "play_again")
             ret_lobby = None
             if again is None:
@@ -2759,6 +3301,7 @@ class Engine:
                         self.app.emit("detail", {"key": "dt_check_mode"})
                         self.app.emit("log", {"key": "log_m1_lobby_check"})
                         if self.return_to_lobby_from_match(gray):
+                            self._recover_lobby_until = max(self._recover_lobby_until, time.monotonic() + 120.0)
                             if self.click("play_button", "Play", timeout=12.0):
                                 self.wait(7.5)
                         self.next_lobby_mode_check = time.monotonic() + random.uniform(*self.lobby_check_interval_range)
@@ -2779,6 +3322,7 @@ class Engine:
                     self.app.emit("detail", {"key": "dt_check_mode"})
                     self.app.emit("log", {"key": "log_m1_lobby_check"})
                     if self.return_to_lobby_from_match(gray):
+                        self._recover_lobby_until = max(self._recover_lobby_until, time.monotonic() + 120.0)
                         if self.click("play_button", "Play", timeout=12.0):
                             self.wait(7.5)
                     self.next_lobby_mode_check = time.monotonic() + random.uniform(*self.lobby_check_interval_range)
@@ -2798,8 +3342,11 @@ class Engine:
         self.app.emit("status", "running")
         while not self.stop.is_set():
             self.app.emit("detail", {"key": "dt_method2"})
-            if not self.click("play_button", "Play"):
-                break
+            if not self.click("play_button", "Play", timeout=45.0):
+                if self.stop.is_set():
+                    break
+                self.return_to_lobby_from_match()
+                continue
             lo = int(self.app.live("min"))
             hi = int(self.app.live("max"))
             if lo > hi:
@@ -2821,6 +3368,12 @@ class Engine:
                             if self.dismiss_error_dialog(g_err, b_err):
                                 kicked_to_lobby = True
                                 break
+                            if self.dismiss_reward_claim(g_err, b_err, mark_lobby_recovery=False):
+                                g_post_cl = self.frame()
+                                if g_post_cl is not None and self.matcher.find(g_post_cl, "play_button", stop_event=self.stop)[1] is not None:
+                                    self._recover_lobby_until = max(self._recover_lobby_until, time.monotonic() + 90.0)
+                                    kicked_to_lobby = True
+                                    break
                 rem_min = max(1, int(math.ceil((end - time.monotonic()) / 60.0)))
                 self.app.emit("detail", {"key": "dt_waiting", "m": rem_min})
                 time.sleep(0.5)
@@ -2836,7 +3389,17 @@ class Engine:
                 if self.is_target_focused():
                     g_pre = self.frame()
                     if g_pre is not None and g_pre.max() > 25:
-                        if self.dismiss_error_dialog(g_pre, self._bgr_for_gray(g_pre)):
+                        if self.dismiss_reward_claim(g_pre, self._bgr_for_gray(g_pre)):
+                            g_pre = self.frame()
+                        if g_pre is not None and self.dismiss_error_dialog(g_pre, self._bgr_for_gray(g_pre)):
+                            recovered_to_lobby = True
+                        elif g_pre is not None and self.matcher.find(g_pre, "play_button", stop_event=self.stop)[1] is not None:
+                            recovered_to_lobby = True
+                        elif (
+                            g_pre is not None
+                            and self.matcher.find(g_pre, "return_lobby", stop_event=self.stop)[1] is not None
+                            and self.click("return_lobby", "Return to Lobby", timeout=5.0)
+                        ):
                             recovered_to_lobby = True
 
                 if not recovered_to_lobby:
@@ -2857,7 +3420,7 @@ class Engine:
                             self.app.emit("log", {"key": "log_retry_esc"})
                             with self.lock:
                                 if self.check_target_window_active():
-                                    self.tap_key("esc", hold_s=0.08)
+                                    self.tap_key("esc", hold_s=0.08, allow_when_busy=True)
                             if not self.click("menu_button", "Menu", timeout=15.0):
                                 if time.monotonic() < self._recover_lobby_until:
                                     recovered_to_lobby = True
@@ -2888,12 +3451,13 @@ class Engine:
         try:
             with mss.MSS() as t_cap:
                 while not self.stop.is_set():
-                    if self.is_target_focused():
+                    if not _is_token_daemon_mutex_present() and self.is_target_focused():
                         mon = self.current_monitor()
                         gray = self.frame(t_cap)
                         if gray is not None:
                             _LOCAL_TOKEN_NOTIFIER.check_and_notify(gray, app=self.app, cap=t_cap, monitor=mon)
-                    time.sleep(0.75)
+                    if self.stop.wait(0.75):
+                        break
         except Exception:
             pass
 
@@ -2934,12 +3498,11 @@ class Engine:
                     part_keys.append("m0_part_space")
                 if self.app.live("walk"):
                     part_keys.append("m0_part_walk")
-                if self.app.live("mouse"):
+                if self.app.live("swing") and self.app.live("mouse"):
                     part_keys.append("m0_part_mouse")
                 self.app.emit("detail", {"key": "dt_m0_summary", "parts": part_keys})
-                grace_deadline = time.monotonic() + 3.0
                 while not self.stop.is_set():
-                    if time.monotonic() >= grace_deadline:
+                    if self._ever_focused:
                         self._monitor_focus_loss = True
                     if not self.check_target_window_active() and self.stop.is_set():
                         break
@@ -2955,6 +3518,8 @@ class Engine:
             self.release_all()
             if self.anti_thread is not None and self.anti_thread.is_alive():
                 self.anti_thread.join(timeout=2.0)
+            if self.token_thread is not None and self.token_thread.is_alive():
+                self.token_thread.join(timeout=1.5)
 
 
 # ---------------------------------------------------------------------------
@@ -3063,12 +3628,13 @@ class App:
         self.anim_jobs: dict[str, dict] = {}
         self.anim_running = False
         self._anim_after_id = None
+        self._poll_after_id = None
         self._timer_1ms = False
         self._pending_geo_wh: tuple[int, int] | None = None
         self._geo_anim: tuple[int, int] | None = None
         self._slice_photos: list[ImageTk.PhotoImage] = []
         self._trans_photos: list[ImageTk.PhotoImage] = []
-        self._grad_cache: dict[tuple[int, int], Image.Image] = {}
+        self._grad_cache: dict[int, Image.Image] = {}
         self._text_cache: dict[tuple, tuple[Image.Image, ImageTk.PhotoImage]] = {}
         self._dyn_pil: dict[str, tuple[Image.Image, str, float, float]] = {}
         self._sub_scrims: dict[str, tuple[int, float]] = {}
@@ -3106,7 +3672,7 @@ class App:
         self.last_headless_img: Image.Image | None = None
         self._headless_meta: dict = {}
 
-        had_cfg = CONFIG.exists()
+        had_cfg = CONFIG.exists() or (CONFIG == _DEFAULT_CONFIG and not HEADLESS and self._appdata_cfg_path().exists())
         self._load()
         if not had_cfg and not HEADLESS and system_reduced_motion():
             self.cfg["anim"] = False
@@ -3132,7 +3698,7 @@ class App:
         self.place_window()
         self.dark_titlebar()
         self.bind_hotkeys()
-        self.root.after(55, self.poll)
+        self._poll_after_id = self.root.after(55, self.poll)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     # ---------------- Live Thread-Safe State & Config ----------------
@@ -3171,16 +3737,33 @@ class App:
     def add_log(self, msg: str) -> None:
         self.log.append((time.strftime("%H:%M:%S"), msg))
 
+    @staticmethod
+    def _appdata_cfg_path() -> Path:
+        base = os.environ.get("APPDATA")
+        return (Path(base) / "PirateTokenFarm" / "settings.json") if base else (ROOT / "settings.json")
+
     def _load(self) -> None:
         try:
-            if not CONFIG.exists():
-                return
-            d = json.loads(CONFIG.read_text(encoding="utf-8"))
+            src = CONFIG
+            if not src.exists():
+                if CONFIG == _DEFAULT_CONFIG and not HEADLESS and self._appdata_cfg_path().exists():
+                    src = self._appdata_cfg_path()
+                else:
+                    return
+            d = json.loads(src.read_text(encoding="utf-8"))
             if d.get("lang") in ("ru", "en"):
                 self.cfg["lang"] = d["lang"]
             for k in ("start_key", "stop_key"):
-                if isinstance(d.get(k), str) and d[k].strip():
-                    self.cfg[k] = d[k].strip().lower()
+                raw_k = d.get(k)
+                if isinstance(raw_k, str):
+                    cand = raw_k.strip().lower()
+                    if cand in VK_BY_NAME and cand not in RESERVED_HOTKEYS:
+                        self.cfg[k] = cand
+                    else:
+                        self.cfg[k] = DEFAULTS[k]
+            if self.cfg["start_key"] == self.cfg["stop_key"]:
+                self.cfg["start_key"] = DEFAULTS["start_key"]
+                self.cfg["stop_key"] = DEFAULTS["stop_key"]
             # Backward compatibility: old no_method=True migrates cleanly to method=0
             if d.get("no_method"):
                 self.cfg["method"] = 0
@@ -3200,15 +3783,35 @@ class App:
             pass
 
     def save(self) -> None:
-        try:
-            with self._state_lock:
-                snap = dict(self.cfg)
-            snap["no_method"] = snap["method"] == 0
-            tmp = CONFIG.with_suffix(".tmp")
-            tmp.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(CONFIG)
-        except Exception:
-            pass
+        with self._state_lock:
+            snap = dict(self.cfg)
+        snap["no_method"] = snap["method"] == 0
+        payload = json.dumps(snap, ensure_ascii=False, indent=2)
+
+        def _write_atomic(target: Path) -> bool:
+            tmp = target.with_suffix(".tmp")
+            for attempt in range(3):
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.write_text(payload, encoding="utf-8")
+                    tmp.replace(target)
+                    return True
+                except (PermissionError, OSError):
+                    if attempt < 2:
+                        time.sleep(0.03)
+                except Exception:
+                    return False
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return False
+
+        if not _write_atomic(CONFIG):
+            if CONFIG == _DEFAULT_CONFIG and not HEADLESS:
+                fb = self._appdata_cfg_path()
+                if fb != CONFIG:
+                    _write_atomic(fb)
 
     # ---------------- Window Icon & Dark Titlebar ----------------
     def set_icon(self) -> None:
@@ -3227,21 +3830,41 @@ class App:
         try:
             self.root.update_idletasks()
             hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
-            dwm = ctypes.windll.dwmapi
-            v = ctypes.c_int(1)
-            dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(v), 4)
-            col = ctypes.c_int(0x00130F0E)  # COLORREF 0x00BBGGRR matching #0E0F13
-            dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(col), 4)
+            if dwmapi is not None:
+                v = ctypes.c_int(1)
+                dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), 20, ctypes.byref(v), 4)
+                col = ctypes.c_int(0x00130F0E)  # COLORREF 0x00BBGGRR matching #0E0F13
+                dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), 35, ctypes.byref(col), 4)
         except Exception:
             pass
 
+    def _work_area_rect(self) -> tuple[int, int, int, int]:
+        """Return (work_x, work_y, work_w, max_client_h) respecting Windows taskbar & DPI scale."""
+        sw = max(self.Wp + 24, int(self.root.winfo_screenwidth()))
+        sh = max(480, int(self.root.winfo_screenheight()))
+        chrome_px = int(round(54 * self.S))
+        if not HEADLESS:
+            try:
+                hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST)
+                if hmon:
+                    mi = MONITORINFO()
+                    mi.cbSize = ctypes.sizeof(MONITORINFO)
+                    if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                        rw = mi.rcWork
+                        ww_avail = max(self.Wp + 24, int(rw.right - rw.left))
+                        wh_avail = max(320, int(rw.bottom - rw.top) - chrome_px)
+                        return int(rw.left), int(rw.top), ww_avail, wh_avail
+            except Exception:
+                pass
+        return 0, 0, sw, max(320, sh - int(round(60 * self.S)))
+
     def place_window(self) -> None:
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
+        wx, wy, ww_avail, wh_avail = self._work_area_rect()
         ww = self.Wp
-        wh = int(min(round(self.view_h * self.S), sh - 60))
-        x = max(12, (sw - ww) // 2)
-        y = max(12, (sh - wh) // 2 - 12)
+        wh = int(min(round(self.view_h * self.S), wh_avail))
+        x = wx + max(12, (ww_avail - ww) // 2)
+        y = wy + max(12, (wh_avail - wh) // 2)
         self.root.geometry(f"{ww}x{wh}+{x}+{y}")
 
     # ---------------- PIL Typography & Pre-Baked Sprites ----------------
@@ -3506,7 +4129,7 @@ class App:
 
         # 32-step cosine breathing pulse halo rings (fluid 42 FPS ring expansion, 0 idle CPU)
         p_size = max(12, int(round(22.0 * self.S)))
-        for st_k, col_rgb in (("starting", C_RUN), ("running", C_RUN), ("stopping", C_STOP)):
+        for st_k, col_rgb in (("running", C_RUN), ("stopping", C_STOP)):
             for step in range(32):
                 t = step / 31.0
                 e_t = 1.0 - (1.0 - t) ** 2.2
@@ -3555,20 +4178,20 @@ class App:
 
     # ---------------- Static Layer Cache & Dynamic Canvas Construction ----------------
     def _gradient_bg(self, w: int, h: int) -> Image.Image:
-        cached = self._grad_cache.get((w, h))
-        if cached is not None:
-            return cached.copy()
-        t = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        r = (C_BG_TOP[0] + (C_BG_BOT[0] - C_BG_TOP[0]) * t).clip(0, 255).astype(np.uint8)
-        g = (C_BG_TOP[1] + (C_BG_BOT[1] - C_BG_TOP[1]) * t).clip(0, 255).astype(np.uint8)
-        b = (C_BG_TOP[2] + (C_BG_BOT[2] - C_BG_TOP[2]) * t).clip(0, 255).astype(np.uint8)
-        col = np.dstack([r, g, b])
-        arr = np.broadcast_to(col, (h, w, 3)).copy()
-        im = Image.fromarray(arr, mode="RGB").convert("RGBA")
-        if len(self._grad_cache) > 12:
-            self._grad_cache.clear()
-        self._grad_cache[(w, h)] = im
-        return im.copy()
+        h_i = max(1, int(h))
+        w_i = max(1, int(w))
+        strip = self._grad_cache.get(h_i)
+        if strip is None:
+            t = np.linspace(0.0, 1.0, h_i, dtype=np.float32)[:, None]
+            r = (C_BG_TOP[0] + (C_BG_BOT[0] - C_BG_TOP[0]) * t).clip(0, 255).astype(np.uint8)
+            g = (C_BG_TOP[1] + (C_BG_BOT[1] - C_BG_TOP[1]) * t).clip(0, 255).astype(np.uint8)
+            b = (C_BG_TOP[2] + (C_BG_BOT[2] - C_BG_TOP[2]) * t).clip(0, 255).astype(np.uint8)
+            col = np.dstack([r, g, b])
+            strip = Image.fromarray(col, mode="RGB").convert("RGBA")
+            if len(self._grad_cache) > 12:
+                self._grad_cache.clear()
+            self._grad_cache[h_i] = strip
+        return strip.resize((w_i, h_i), Image.Resampling.NEAREST)
 
     def _set_timer_res(self, enable: bool) -> None:
         if HEADLESS or winmm is None:
@@ -3605,6 +4228,8 @@ class App:
             w_px, h_px = wh
             self.cv.configure(height=h_px)
             self._set_root_wh(w_px, h_px)
+            if self.total_h > 0:
+                self.cv.yview_moveto(self.scroll_y / self.total_h)
 
     def _place_dyn_text(
         self,
@@ -3780,8 +4405,8 @@ class App:
         footer_y = y
         self._footer_y = footer_y
         self.total_h = footer_y + footer_h
-        sh = self.root.winfo_screenheight()
-        max_dp_h = (sh - 60) / self.S
+        _, _, _, wh_avail = self._work_area_rect()
+        max_dp_h = wh_avail / self.S
         self.view_h = min(self.total_h, max_dp_h)
 
         # Render static backdrop + card chrome ONCE at 2x AA -> downscale cleanly to 1x
@@ -4327,8 +4952,6 @@ class App:
         wh = int(round(self.view_h * self.S))
         prev_wh = int(round(prev_view_h * self.S))
         self.scroll_y = clamp(self.scroll_y, 0.0, max(0.0, self.total_h - self.view_h))
-        if self.total_h > 0:
-            self.cv.yview_moveto(self.scroll_y / self.total_h)
         if active_anim is not None and active_anim["kind"] in ("expand", "collapse", "page") and prev_wh != wh:
             if not HEADLESS and prev_wh > wh:
                 # Shrinking: keep OS window at prev_wh while Canvas slides up smoothly, then shrink once at end
@@ -4355,6 +4978,8 @@ class App:
                 scrollregion=(0, 0, self.Wp, int(round(self.total_h * self.S))),
             )
             self._set_root_wh(self.Wp, wh)
+        if self.total_h > 0:
+            self.cv.yview_moveto(self.scroll_y / self.total_h)
 
         # Kick off smooth structural transitions (stamp t0 AFTER all PIL/PhotoImage/geometry prep)
         if active_anim is not None:
@@ -4482,7 +5107,8 @@ class App:
             bg_id = self._canvas_items.get(f"bind_bg_{which}")
             if bg_id and f"bind_tx_{which}" in self._canvas_items:
                 listening = (self.capturing == which)
-                key_lbl = self.tr("hk_press") if listening else str(self.live(f"{which}_key")).upper()
+                key_lbl = self.tr("hk_press") if listening else format_hotkey_label(str(self.live(f"{which}_key")))
+                key_lbl = self._fit_text(key_lbl, 12.5, "bd", 64.0)
                 self.cv.itemconfigure(bg_id, image=self.sprites["bind_cap" if listening else "bind_idle"])
                 self._set_dyn_text(f"bind_tx_{which}", key_lbl, 12.5, "bd", C_CTA_FG if listening else C_TX)
 
@@ -4493,7 +5119,7 @@ class App:
             cw_card = self.W - 32.0
             det = self.ref(self.detail_ref)
             if isinstance(self.detail_ref, dict) and self.detail_ref.get("key") == "dt_idle":
-                det = f"{det} {str(self.live('start_key')).upper()}"
+                det = f"{det} {format_hotkey_label(str(self.live('start_key')))}"
             det = self._fit_text(det, 12.0, "rg", cw_card - 138.0)
             self._set_dyn_text("st_detail", det, 12.0, "rg", C_TX2)
 
@@ -4505,8 +5131,8 @@ class App:
             self._sync_pulse()
 
         if "cta_start_bg" in self._canvas_items:
-            sk = str(self.live("start_key")).upper()
-            tk_stop = str(self.live("stop_key")).upper()
+            sk = format_hotkey_label(str(self.live("start_key")))
+            tk_stop = format_hotkey_label(str(self.live("stop_key")))
             if self.running:
                 self.cv.itemconfigure(self._canvas_items["cta_start_bg"], image=self.sprites["cta_start_run"])
                 self._set_dyn_text("cta_start_tx", f"{self.tr('btn_running')}  [{sk}]", 13.5, "sb", (18, 20, 25))
@@ -4620,7 +5246,8 @@ class App:
         for which, bx, by in meta["binds"]:
             listening = (self.capturing == which)
             paste_sp("bind_cap" if listening else "bind_idle", bx, by)
-            key_lbl = self.tr("hk_press") if listening else str(self.live(f"{which}_key")).upper()
+            key_lbl = self.tr("hk_press") if listening else format_hotkey_label(str(self.live(f"{which}_key")))
+            key_lbl = self._fit_text(key_lbl, 12.5, "bd", 64.0)
             paste_txt(f"bind_tx_{which}", key_lbl, bx + 37.0, by + 15.0, 12.5, "bd", C_CTA_FG if listening else C_TX, anchor="center")
 
         if meta["page"] == "main":
@@ -4632,7 +5259,7 @@ class App:
 
             det = self.ref(self.detail_ref)
             if isinstance(self.detail_ref, dict) and self.detail_ref.get("key") == "dt_idle":
-                det = f"{det} {str(self.live('start_key')).upper()}"
+                det = f"{det} {format_hotkey_label(str(self.live('start_key')))}"
             det = self._fit_text(det, 12.0, "rg", cw - 138.0)
             paste_txt("st_detail", det, pad + cw - 12.0, sy + 18.5, 12.0, "rg", C_TX2, anchor="e")
 
@@ -4645,8 +5272,8 @@ class App:
                 paste_txt("log_1", l1, pad + 12.0, sy + 60.5, 11.5, "rg", C_TX3, anchor="w")
 
         sx0, sy0, sw0, sh0, px0, py0, pw0, ph0 = meta["cta"]
-        sk = str(self.live("start_key")).upper()
-        tk_stop = str(self.live("stop_key")).upper()
+        sk = format_hotkey_label(str(self.live("start_key")))
+        tk_stop = format_hotkey_label(str(self.live("stop_key")))
         if self.running:
             paste_sp("cta_start_run", sx0, sy0)
             paste_sp("cta_stop_run", px0, py0)
@@ -5150,10 +5777,12 @@ class App:
                 return r
         return None
 
-    def _is_hover_eligible(self, rid: str | None) -> bool:
-        if not rid or rid not in self._hover_rects:
+    def _is_region_interactive(self, rid: str | None) -> bool:
+        if not rid:
             return False
-        if self.running and (rid == "cta_start" or rid.startswith("m_")):
+        if self.running and (rid in ("cta_start", "reset") or rid.startswith("m_")):
+            return False
+        if (not self.running) and rid == "cta_stop":
             return False
         if rid in ("lmb_swing", "lmb_hold") and not self.live("swing"):
             return False
@@ -5164,13 +5793,16 @@ class App:
             return False
         return True
 
+    def _is_hover_eligible(self, rid: str | None) -> bool:
+        return bool(rid and rid in self._hover_rects and self._is_region_interactive(rid))
+
     def on_move(self, e) -> None:
         r = self._hit(e.x, e.y)
         rid = r[0] if r else None
         if rid != self.hover_id:
             old_rid = self.hover_id
             self.hover_id = rid
-            self.cv.configure(cursor="hand2" if rid else "")
+            self.cv.configure(cursor="hand2" if self._is_region_interactive(rid) else "")
             anim_on = bool(self.live("anim"))
             now_t = time.monotonic()
             if old_rid and old_rid in self._hover_rects:
@@ -5203,10 +5835,12 @@ class App:
         r = self._hit(e.x, e.y)
         if self.capturing is not None and (not r or r[0] != f"bind_{self.capturing}"):
             self.end_capture()
-        if r and callable(r[5]):
+        if r and self._is_region_interactive(r[0]) and callable(r[5]):
             r[5]()
 
     def on_wheel(self, e) -> None:
+        if getattr(e, "widget", self.cv) is not self.cv:
+            return
         if self.total_h <= self.view_h:
             return
         step = -1 * (e.delta / 120.0) * 32.0
@@ -5225,8 +5859,9 @@ class App:
         if self.live("lang") == lang:
             return
         prev_lang = self.live("lang")
+        if self._clear_undo() and self.live("anim"):
+            self.rebuild_ui(snap=True)
         old_comp = self._snapshot_composite() if self.live("anim") else None
-        self._clear_undo()
         self.set_cfg("lang", lang)
         self.save()
         self.rebuild_ui(anim_spec={"kind": "lang", "prev_lang": prev_lang, "old_comp": old_comp})
@@ -5411,8 +6046,12 @@ class App:
         self.hotkeys.clear()
         for role, cfg_k in (("start", "start_key"), ("stop", "stop_key")):
             try:
-                spec = kb_hotkey_spec(str(self.live(cfg_k)))
-                self.hotkeys.append(keyboard.add_hotkey(spec, lambda r=role: self.emit("cmd", (r, time.monotonic()))))
+                kname = str(self.live(cfg_k))
+                spec = kb_hotkey_spec(kname)
+                def _on_hk(r=role, kn=kname):
+                    if not _hotkey_modifiers_or_conflict_active(kn):
+                        self.emit("cmd", (r, time.monotonic()))
+                self.hotkeys.append(keyboard.add_hotkey(spec, _on_hk))
             except Exception:
                 pass
 
@@ -5438,6 +6077,12 @@ class App:
             self.root.unbind("<FocusOut>")
         except Exception:
             pass
+        for role in ("start", "stop"):
+            vk = VK_BY_NAME.get(str(self.live(f"{role}_key")).lower())
+            try:
+                self._vk_prev[role] = bool(vk and (user32.GetAsyncKeyState(vk) & 0x8000))
+            except Exception:
+                self._vk_prev[role] = False
         self.bind_hotkeys()
         self.refresh_dynamic_items()
 
@@ -5448,7 +6093,11 @@ class App:
         if sym == "escape":
             self.end_capture()
             return
-        if sym in ("return", "shift_l", "shift_r", "control_l", "control_r", "alt_l", "alt_r", "caps_lock", "tab"):
+        if sym in (
+            "return", "shift_l", "shift_r", "control_l", "control_r",
+            "alt_l", "alt_r", "caps_lock", "tab",
+            "super_l", "super_r", "win_l", "win_r", "num_lock", "scroll_lock",
+        ):
             return
 
         # Resolve physical Virtual-Key code cleanly regardless of Cyrillic/non-ASCII keyboard layout
@@ -5477,7 +6126,7 @@ class App:
         self.set_cfg(f"{which}_key", key)
         self._clear_undo()
         self.save()
-        self.add_log(f"{self.tr('log_key_set')}{key.upper()}")
+        self.add_log(f"{self.tr('log_key_set')}{format_hotkey_label(key)}")
         self.end_capture()
 
     def poll_hardware_hotkeys(self) -> None:
@@ -5491,7 +6140,7 @@ class App:
             down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
             prev = self._vk_prev.get(role, False)
             self._vk_prev[role] = down
-            if down and not prev:
+            if down and not prev and not _hotkey_modifiers_or_conflict_active(kname):
                 if role == "start" and not self.running:
                     self.start()
                 elif role == "stop" and self.running:
@@ -5502,14 +6151,15 @@ class App:
         if self.running:
             return
         method = int(self.live("method"))
-        if method == 0 and not any(self.live(k) for k in ("human", "swing", "space", "walk", "mouse")):
+        if method == 0 and not any(self.live(k) for k in ("human", "swing", "space", "walk")):
             messagebox.showinfo(APP_NAME, self.tr("err_afk_req"))
             return
-        try:
-            check_templates_exist()
-        except Exception as e:
-            messagebox.showerror(APP_NAME, f"{self.tr('err_notfound')}{e}")
-            return
+        if method != 0:
+            try:
+                check_templates_exist()
+            except Exception as e:
+                messagebox.showerror(APP_NAME, f"{self.tr('err_notfound')}{e}")
+                return
 
         if self._clear_undo():
             self.rebuild_ui()
@@ -5594,21 +6244,36 @@ class App:
             pass
         if changed:
             self.refresh_dynamic_items()
-        self.root.after(55, self.poll)
+        self._poll_after_id = self.root.after(55, self.poll)
 
     def close(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.root.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
         if self._anim_after_id is not None:
             try:
                 self.root.after_cancel(self._anim_after_id)
             except Exception:
                 pass
             self._anim_after_id = None
+        if keyboard:
+            for h in self.hotkeys:
+                try:
+                    keyboard.remove_hotkey(h)
+                except Exception:
+                    pass
+            self.hotkeys.clear()
         self.anim_jobs.clear()
         self.anim_running = False
         self._set_timer_res(False)
         self.stop_event.set()
         if self.engine:
             self.engine.release_all()
+        if self.worker is not None and self.worker.is_alive():
+            self.worker.join(timeout=1.5)
         self.root.destroy()
 
 
@@ -5621,9 +6286,11 @@ def acquire_single_instance() -> bool:
     if HEADLESS or os.environ.get("PIRATE_DUMP_PREVIEW"):
         return True
     try:
-        h = kernel32.CreateMutexW(None, False, "Local\\PirateTokenFarmSingleton")
-        if h and kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            hwnd = user32.FindWindowW(None, APP_NAME)
+        ctypes.set_last_error(0)
+        h = k32_err.CreateMutexW(None, False, "Local\\PirateTokenFarmSingleton")
+        if h and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            k32_err.CloseHandle(h)
+            hwnd = user32.FindWindowW("TkTopLevel", APP_NAME) or user32.FindWindowW(None, APP_NAME)
             if hwnd:
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                 user32.SetForegroundWindow(hwnd)
@@ -5648,7 +6315,7 @@ def main() -> None:
         img2 = app.render_headless_preview()
         if img2 is not None and os.environ.get("PIRATE_DUMP_PREVIEW_SET"):
             img2.save(os.environ["PIRATE_DUMP_PREVIEW_SET"])
-        root.destroy()
+        app.close()
         return
     root.mainloop()
 

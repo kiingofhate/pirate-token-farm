@@ -42,15 +42,17 @@
 - Короткие приседания, двойные пики и ходьба в приседе с контролем чётности тоггла `Ctrl` (если включена пауза «Стоять ~20 с», выполняется только осмотр на месте).
 - Удары киркой: одиночные взмахи, серии по 2-3 удара со стрейфом, удержание ЛКМ или прыжок с поворотом и ударом.
 - Краткий прицел ПКМ с плавным ведением (автоматически отключён при удержании ЛКМ).
-- Повороты камеры по косинусной кривой с ограничением угла вверх/вниз, редкие оглядки назад и небольшое смещение прицела в паузах.
+- Повороты камеры по косинусной кривой (`dy = 0`) со строгим удержанием горизонтали и небольшим смещением прицела в паузах.
+- Автоматическое закрытие всплывающих окон ошибок (`ВОЗНИКЛА ПРОБЛЕМА!` / `FailedToConnect`) и экранов наград (`ПОЛУЧИТЬ` / `CLAIM`) на русском и английском клиенте Fortnite.
 
 ### Контроль и безопасность
 
-- Никакого чтения или патчинга памяти Fortnite и инжекта DLL, только `GetForegroundWindow`, `IsIconic`, `mss` и `SendInput`.
+- Никакого чтения или патчинга памяти Fortnite и инжекта DLL, только `GetForegroundWindow`, `GetClassNameW` (`UnrealWindow`), `IsIconic`, `mss` и `SendInput`.
 - Как только окно игры теряет фокус или сворачивается, автофарм сразу останавливается и отпускает все клавиши. По нажатию `F7` (или другой назначенной клавиши) `release_all()` сбрасывает зажатые кнопки.
-- Автопроверка режима **Отряд, Заполнить** в лобби и каждые 10-15 минут при работе через «Играть снова».
+- Поддержка оконного режима (захват клиентской области окна Fortnite) и нескольких мониторов при корректном DPI-масштабировании Windows 10/11.
+- Автопроверка режима **Отряд, Заполнить** (`RU + EN`) в лобби и каждые 10-15 минут при работе через «Играть снова».
 - Интерфейс на Canvas не грузит процессор в простое: плавные 60 FPS анимации работают во время переходов и в активном статусе, а отключение анимаций даёт мгновенный отклик.
-- Привязка горячих клавиш (`F6` / `F7` и любых других) использует виртуальные коды клавиш и не зависит от русской или английской раскладки.
+- Привязка горячих клавиш (`F6` / `F7` и любых других) использует аппаратные скан-коды и виртуальные коды клавиш без зависимости от русской или английской раскладки.
 - Подробный список всех улучшений и исправлений смотри в [CHANGELOG.md](CHANGELOG.md).
 
 ---
@@ -91,8 +93,8 @@ python tests/test_pirate_farm.py
 ### Features
 
 - **3 modes:** `1. Play Again`, `2. Full lobby cycle` (randomized match timer and lobby requeue), `3. Anti-AFK only` (disables screen capture and OpenCV matching).
-- **Varied Anti-AFK:** sprint slides (`W + Shift + Ctrl` into `Space`), `A/D` dodge strafes, crouch peeks with clean `Ctrl` state tracking, pickaxe swings and jump-chops, brief `RMB` ADS glances, idle aim drift, and non-linear camera turns with pitch clamping.
-- **Safety checks:** no memory reading, no DLL injection, and no game file changes. Stops autofarm immediately when Fortnite loses focus or gets minimized, verifies **Squads + Fill** mode in the lobby, and resets all held keys/mouse buttons on `F7`.
+- **Varied Anti-AFK:** sprint slides (`W + Shift + Ctrl` into `Space`), `A/D` dodge strafes, crouch peeks with clean `Ctrl` state tracking, pickaxe swings and jump-chops, brief `RMB` ADS glances, idle aim drift, and strictly horizontal (`dy = 0`) camera turns.
+- **Safety & resilience:** no memory reading, no DLL injection, and no game file changes. Validates `UnrealWindow` foreground focus and client-area bounds, stops immediately on focus loss or minimize, verifies **Squads + Fill** (`RU + EN`), dismisses `THERE WAS A PROBLEM!` / `FailedToConnect` popups and `CLAIM` / `ПОЛУЧИТЬ` reward screens automatically, and resets all held keys/mouse buttons on `F7`.
 - **Automated CI builds:** GitHub Actions runs the full unit test suite (`PIRATE_HEADLESS=1`) and publishes standalone `.exe` and portable `.zip` builds with `SHA256SUMS.txt` on [Releases](https://github.com/kiingofhate/pirate-token-farm/releases/latest) (see [CHANGELOG.md](CHANGELOG.md)).
 
 ### Quick Start

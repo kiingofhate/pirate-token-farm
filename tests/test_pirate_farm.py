@@ -120,6 +120,8 @@ class TestMatcherTemplates(unittest.TestCase):
             "esc_done_en",
             "continue_btn",
             "continue_btn_en",
+            "claim_btn",
+            "claim_btn_en",
         }
         self.assertEqual(set(self.matcher.data.keys()), expected)
         for name in expected:
@@ -577,7 +579,8 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
 
     def test_release_all_releases_all_movement_and_mouse_keys(self):
         released = []
-        with patch.object(ff, "send_key_hw", side_effect=lambda k, d: released.append((k, d))), \
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(ff, "send_key_hw", side_effect=lambda k, d: released.append((k, d))), \
              patch.object(ff, "send_mouse_button", side_effect=lambda d, b="left": released.append((f"mb_{b}", d))):
             self.engine.key_down("w")
             self.engine.key_down("shift")
@@ -1150,7 +1153,7 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
 
     def test_autofarm_stops_automatically_when_fortnite_minimized_or_unfocused(self):
         emitted = []
-        focus_states = [True, True, False]
+        focus_states = [True, True, True, False]
 
         def fake_focus():
             return focus_states.pop(0) if focus_states else False
@@ -1328,7 +1331,7 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
             if len(state_a["clicks"]) == 2:
                 state_a["phase"] = "wait_squad"
 
-        def fake_tap_a(key, hold_s=0.06):
+        def fake_tap_a(key, hold_s=0.06, allow_when_busy=False):
             state_a["keys"].append(key)
             if key == "esc":
                 state_a["phase"] = "closed"
@@ -1368,7 +1371,7 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
             elif len(state_b["clicks"]) >= 4:
                 state_b["phase"] = "closed"
 
-        def fake_tap_b(key, hold_s=0.06):
+        def fake_tap_b(key, hold_s=0.06, allow_when_busy=False):
             state_b["keys"].append(key)
             # Simulate Esc failing once so ESC ГОТОВО fallback click runs
             if state_b["phase"] == "wait_fill":
@@ -1428,6 +1431,7 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
             ("mode_solo", "mode_solo_en"),
             ("esc_gotovo", "esc_done_en"),
             ("continue_btn", "continue_btn_en"),
+            ("claim_btn", "claim_btn_en"),
         ):
             tpl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / f"{en_name}.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
             canvas = np.full((1080, 1920), 40, dtype=np.uint8)
@@ -1703,6 +1707,411 @@ class TestEngineConcurrencyAndMechanics(unittest.TestCase):
         pos_clicks = [e for e in m2_events if e[0] == "click_pos"]
         self.assertEqual(len(esc_presses), 0, f"Method 2 should skip Esc after dismissing mid-timer popup: {m2_events}")
         self.assertGreaterEqual(len(pos_clicks), 3, f"Expected Play -> Continue -> Play clicks, got {pos_clicks}")
+
+    def _build_reward_frame(
+        self,
+        tpl_name: str,
+        width: int = 1920,
+        height: int = 1080,
+        gamepad_a: bool = False,
+        letterbox_4_3: bool = False,
+        inverted: bool = False,
+        showcase_seed: int = 1,
+    ) -> np.ndarray:
+        tpl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / f"{tpl_name}.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        act_h = int(round(width * 9.0 / 16.0)) if letterbox_4_3 else height
+        canvas = np.full((act_h, width), 178 if not inverted else 42, dtype=np.uint8)
+        # Distinct reward showcase silhouette so page-to-page changes are clear
+        cy_s, cx_s = int(act_h * 0.42), width // 2
+        if showcase_seed % 2 == 1:
+            cv2.circle(canvas, (cx_s, cy_s), max(24, act_h // 8), 235 if not inverted else 210, -1)
+        else:
+            cv2.rectangle(
+                canvas,
+                (cx_s - act_h // 7, cy_s - act_h // 9),
+                (cx_s + act_h // 7, cy_s + act_h // 9),
+                75 if not inverted else 190,
+                -1,
+            )
+
+        scale = act_h / 1080.0
+        tw = max(20, int(round(tpl.shape[1] * scale)))
+        th = max(12, int(round(tpl.shape[0] * scale)))
+        rtpl = cv2.resize(tpl, (tw, th), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC)
+        if inverted:
+            rtpl = 255 - rtpl
+
+        pill_bg = 232 if not inverted else 42
+        pad_left = int(round(62 * scale)) if gamepad_a else int(round(14 * scale))
+        pad_right = int(round(14 * scale))
+        pill_w = pad_left + tw + pad_right
+        pill_h = max(th + int(round(10 * scale)), th + 4)
+        px0 = (width - pill_w) // 2
+        py0 = min(act_h - pill_h - 4, int(round(act_h * 0.885)))
+
+        cv2.rectangle(canvas, (px0, py0), (px0 + pill_w, py0 + pill_h), pill_bg, -1)
+        tx0 = px0 + pad_left
+        ty0 = py0 + (pill_h - th) // 2
+        canvas[ty0:ty0 + th, tx0:tx0 + tw] = rtpl
+        if gamepad_a:
+            g_cx = px0 + int(round(30 * scale))
+            g_cy = py0 + pill_h // 2
+            cv2.circle(canvas, (g_cx, g_cy), max(4, int(round(12 * scale))), 35 if not inverted else 235, -1)
+
+        if letterbox_4_3 and act_h < height:
+            full = np.zeros((height, width), dtype=np.uint8)
+            bar = (height - act_h) // 2
+            full[bar:bar + act_h, :] = canvas
+            return full
+        return canvas
+
+    def test_reward_claim_ru_en_gamepad_multipage_and_token_screenshot_first(self):
+        # 1. Detect RU & EN across 640x480 letterbox+(A), 1024x576, 1080p, 4K, and dark polarity
+        ru_lb = self._build_reward_frame("claim_btn", 640, 480, gamepad_a=True, letterbox_4_3=True, showcase_seed=1)
+        box_ru_lb = self.engine.find_reward_claim(ru_lb)
+        self.assertIsNotNone(box_ru_lb, "Failed to match RU letterboxed 640x480 (A) ПОЛУЧИТЬ")
+        rx, ry, rw, rh = box_ru_lb
+        self.assertLess(abs((rx + rw / 2.0) - 320.0), 18.0, f"Gamepad (A) pill click misaligned: {box_ru_lb}")
+
+        for tname, w, h, inv in (
+            ("claim_btn_en", 1024, 576, False),
+            ("claim_btn", 1920, 1080, False),
+            ("claim_btn_en", 1920, 1080, True),
+            ("claim_btn_en", 3840, 2160, False),
+        ):
+            fr = self._build_reward_frame(tname, w, h, gamepad_a=(tname == "claim_btn"), inverted=inv)
+            box = self.engine.find_reward_claim(fr)
+            self.assertIsNotNone(box, f"Failed find_reward_claim for {tname} {w}x{h} inv={inv}")
+
+        # 2. Reject blank, lobby, and bright HUD screens
+        self.assertIsNone(self.engine.find_reward_claim(np.zeros((1080, 1920), dtype=np.uint8)))
+        pb = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "play_button.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        lobby = np.full((1080, 1920), 40, dtype=np.uint8)
+        lobby[880:880 + pb.shape[0], 1480:1480 + pb.shape[1]] = pb
+        self.assertIsNone(self.engine.find_reward_claim(lobby))
+
+        # 3. Pirate Token screenshot-first order + 2-page consecutive reward claim
+        page1 = self._build_reward_frame("claim_btn", 1920, 1080, gamepad_a=True, showcase_seed=1)
+        page2 = self._build_reward_frame("claim_btn_en", 1920, 1080, gamepad_a=False, showcase_seed=2)
+        seq = [page1, page2, lobby]
+        events = []
+
+        class _DummyNotifier:
+            enabled = True
+
+            def check_and_notify(self, gray, app=None, cap=None, monitor=None, force=False, bgr=None):
+                events.append(("notify", force, int(gray[int(gray.shape[0] * 0.42), gray.shape[1] // 2])))
+                return True
+
+        def fake_click_pos(x, y):
+            events.append(("click", x, y))
+            if seq and len([e for e in events if e[0] == "click"]) >= 1:
+                seq.pop(0)
+
+        self.engine.monitor = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+        self.engine._last_button_click_ts.clear()
+        with patch.object(ff, "_LOCAL_TOKEN_NOTIFIER", _DummyNotifier()), \
+             patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: seq[0] if seq else lobby), \
+             patch.object(ff, "click_screen_pos", side_effect=fake_click_pos), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(time, "sleep"):
+            ok = self.engine.dismiss_reward_claim(page1)
+
+        self.assertTrue(ok)
+        self.assertTrue(events[0][1], "dismiss_reward_claim must pass force=True to notifier")
+        clicks = [e for e in events if e[0] == "click"]
+        notifies = [e for e in events if e[0] == "notify"]
+        self.assertEqual(len(clicks), 2, f"Expected 2 reward clicks across 2 pages, got {events}")
+        self.assertEqual(len(notifies), 2, f"Expected per-page notifier calls, got {events}")
+        self.assertEqual([e[0] for e in events], ["notify", "click", "notify", "click"], f"Unexpected order: {events}")
+
+        # 4. Method 1 resumes Play (even safe=False) after reward screen, and anti_loop releases keys on reward
+        self.engine.stop.clear()
+        self.engine._last_button_click_ts.clear()
+        self.engine._recover_lobby_until = 0.0
+        self.app.set_cfg("safe", False)
+        m1_frames = [page1, lobby, lobby]
+        m1_clicks = []
+
+        def fake_m1_click(x, y):
+            m1_clicks.append((x, y))
+            if len(m1_clicks) == 1:
+                m1_frames.pop(0)
+            else:
+                self.engine.stop.set()
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: m1_frames[0] if m1_frames else lobby), \
+             patch.object(ff, "click_screen_pos", side_effect=fake_m1_click), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(time, "sleep"):
+            self.engine.method1()
+        self.assertGreaterEqual(len(m1_clicks), 2)
+
+        # anti_loop must call release_all when reward screen is visible
+        self.engine.stop.clear()
+        self.app.set_cfg("method", 1)
+        rel_calls = []
+
+        def fake_rel():
+            rel_calls.append(True)
+            if len(rel_calls) >= 2:
+                self.engine.stop.set()
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", return_value=page1), \
+             patch.object(self.engine, "release_all", side_effect=fake_rel), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(time, "sleep"):
+            self.engine.anti_loop()
+        self.assertTrue(rel_calls)
+
+    def test_bug1_en_no_fill_gray_switch_and_desaturated_play_rejected(self):
+        eg_en = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "esc_done_en.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        gx, gy = 1556, 912
+        gw_b, gh_b = eg_en.shape[1], eg_en.shape[0]
+        gcx, gcy, sc = gx + gw_b / 2.0, gy + gh_b / 2.0, 1.0
+
+        # Real color modal (purple backdrop) + desaturated gray NO FILL switch
+        modal_bgr = np.full((1080, 1920, 3), (95, 18, 45), dtype=np.uint8)
+        modal_bgr[gy:gy + gh_b, gx:gx + gw_b] = cv2.cvtColor(eg_en, cv2.COLOR_GRAY2BGR)
+        tx0, tx1 = int(round(gcx - 481.0 * sc)), int(round(gcx - 350.0 * sc))
+        ty0, ty1 = int(round(gcy - 451.0 * sc)), int(round(gcy - 431.0 * sc))
+        modal_bgr[ty0:ty1, tx0:tx1] = (235, 235, 235)  # "NO FILL" text inside lbl region, leaving ne_tail empty
+        fx_rel, fy_rel = int(round(gcx + 19.0 * sc)), int(round(gcy - 461.0 * sc))
+        modal_bgr[fy_rel - 14:fy_rel + 14, fx_rel - 28:fx_rel + 28] = (92, 92, 92)  # Gray OFF track!
+        modal_gray = cv2.cvtColor(modal_bgr, cv2.COLOR_BGR2GRAY)
+
+        _, _, fill_unlocked, fill_is_on = self.engine._modal_team_and_fill_state(modal_gray, modal_bgr, gx, gy, gw_b, gh_b)
+        self.assertTrue(fill_unlocked)
+        self.assertFalse(fill_is_on, "Gray desaturated EN NO FILL switch on color frame must return fill_is_on=False")
+
+        # Real color frame with desaturated gray Loading/Play button must be rejected; synthetic grayscale BGR keeps True
+        pb_en = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "play_button_en.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
+        gray_play_color = np.full((300, 500, 3), (45, 25, 95), dtype=np.uint8)
+        gray_play_color[40:120, 60:320] = (128, 128, 128)
+        self.assertFalse(self.engine._is_yellow_play_box(gray_play_color, (60, 40, 260, 80)))
+        synth_gray_bgr = cv2.cvtColor(cv2.cvtColor(pb_en, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        self.assertTrue(self.engine._is_yellow_play_box(synth_gray_bgr, (0, 0, pb_en.shape[1], pb_en.shape[0])))
+
+    def test_bug2_swing_off_blocks_lmb_hold_and_scrimmed_chip_clicks(self):
+        # 1. swing=False, mouse=True must never press LMB in anti_loop
+        self.app.set_cfg("method", 0)
+        self.app.set_cfg("swing", False)
+        self.app.set_cfg("mouse", True)
+        self.app.set_cfg("human", True)
+        self.app.set_cfg("walk", False)
+        self.app.set_cfg("space", False)
+        self.engine.stop.clear()
+        self.engine.lmb_safe_after = 0.0
+        lmb_calls = []
+
+        class _FakeEv:
+            def __init__(self, x, y, w):
+                self.x, self.y, self.widget = x, y, w
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(ff, "send_mouse_button", side_effect=lambda d, b="left": lmb_calls.append((b, d))), \
+             patch.object(ff, "send_mouse_rel"), \
+             patch.object(ff, "set_cursor_pos"), \
+             patch.object(ff, "send_key_hw"), \
+             patch.object(time, "sleep", side_effect=lambda _s: self.engine.stop.set()):
+            self.engine.anti_loop()
+        self.assertFalse(any(b == "left" and d for b, d in lmb_calls), f"LMB held when swing=False: {lmb_calls}")
+
+        # 2. Scrimmed chip clicks, inactive cta_stop, and active cta_start/reset/method clicks are ignored
+        self.app.page = "main"
+        self.app.running = False
+        self.app.set_cfg("swing", False)
+        self.app.set_cfg("walk", False)
+        self.app.set_cfg("mouse", False)
+        self.app.rebuild_ui(snap=True)
+        for cid in ("lmb_hold", "pace_stand", "cta_stop"):
+            reg = next(r for r in self.app.regions if r[0] == cid)
+            self.app.on_click(_FakeEv((reg[1] + reg[3]) * 0.5 * self.app.S, (reg[2] + reg[4]) * 0.5 * self.app.S, self.app.cv))
+        self.assertFalse(self.app.live("mouse"), "Scrimmed lmb_hold chip must ignore clicks")
+        self.assertFalse(self.app.live("stand"), "Scrimmed pace_stand chip must ignore clicks")
+        self.assertFalse(self.app._is_region_interactive("cta_stop"))
+
+    def test_bug4_and_bug6_hwnd_unrealwindow_class_guard_and_windowed_client_rect(self):
+        # Reject browser window titled Fortnite (Chrome_WidgetWin_1) & Crash Reporter (UnrealWindow)
+        with patch.object(ff.user32, "GetForegroundWindow", return_value=70001), \
+             patch.object(ff.user32, "IsIconic", return_value=0), \
+             patch.object(ff.user32, "GetWindowTextLengthW", return_value=24), \
+             patch.object(ff.user32, "GetWindowTextW", side_effect=lambda h, b, n: setattr(b, "value", "Fortnite - Google Chrome") or 24), \
+             patch.object(ff.user32, "GetClassNameW", side_effect=lambda h, b, n: setattr(b, "value", "Chrome_WidgetWin_1") or 18):
+            self.assertIsNone(ff.active_fortnite_hwnd())
+
+        with patch.object(ff.user32, "GetForegroundWindow", return_value=70002), \
+             patch.object(ff.user32, "IsIconic", return_value=0), \
+             patch.object(ff.user32, "GetWindowTextLengthW", return_value=23), \
+             patch.object(ff.user32, "GetWindowTextW", side_effect=lambda h, b, n: setattr(b, "value", "Fortnite Crash Reporter") or 23), \
+             patch.object(ff.user32, "GetClassNameW", side_effect=lambda h, b, n: setattr(b, "value", "UnrealWindow") or 12):
+            self.assertIsNone(ff.active_fortnite_hwnd())
+
+        with patch.object(ff.user32, "GetForegroundWindow", return_value=70003), \
+             patch.object(ff.user32, "IsIconic", return_value=0), \
+             patch.object(ff.user32, "GetWindowTextLengthW", return_value=10), \
+             patch.object(ff.user32, "GetWindowTextW", side_effect=lambda h, b, n: setattr(b, "value", "Fortnite  ") or 10), \
+             patch.object(ff.user32, "GetClassNameW", side_effect=lambda h, b, n: setattr(b, "value", "UnrealWindow") or 12):
+            self.assertEqual(ff.active_fortnite_hwnd(), 70003)
+
+        # Transient NULL GetForegroundWindow retried when HEADLESS=False
+        fg_seq = [0, 0, 70004]
+        with patch.object(ff, "HEADLESS", False), \
+             patch.object(ff.user32, "GetForegroundWindow", side_effect=lambda: fg_seq.pop(0) if fg_seq else 0), \
+             patch.object(ff.user32, "IsIconic", return_value=0), \
+             patch.object(ff.user32, "GetWindowTextLengthW", return_value=8), \
+             patch.object(ff.user32, "GetWindowTextW", side_effect=lambda h, b, n: setattr(b, "value", "Fortnite") or 8), \
+             patch.object(ff.user32, "GetClassNameW", side_effect=lambda h, b, n: setattr(b, "value", "UnrealWindow") or 12), \
+             patch.object(ff.time, "sleep"):
+            self.assertEqual(ff.active_fortnite_hwnd(), 70004)
+
+        # Windowed client-rect coordinates (1280x720 at offset 120, 80)
+        def fake_crect(_h, p_rect):
+            r = ctypes.cast(p_rect, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            r.left, r.top, r.right, r.bottom = 0, 0, 1280, 720
+            return 1
+
+        def fake_c2s(_h, p_pt):
+            pt = ctypes.cast(p_pt, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+            pt.x, pt.y = 120, 80
+            return 1
+
+        with patch.object(ff.user32, "GetClientRect", side_effect=fake_crect), \
+             patch.object(ff.user32, "ClientToScreen", side_effect=fake_c2s):
+            rect = ff.monitor_rect_for_hwnd(70003, {"left": 0, "top": 0, "width": 1920, "height": 1080})
+        self.assertEqual(rect, {"left": 120, "top": 80, "width": 1280, "height": 720})
+
+    def test_bug5_and_bug9_method1_safe_false_recovery_and_method2_postmatch_exit(self):
+        # 1. Method 1 safe=False: Esc must NOT be skipped during return_to_lobby, and _recover_lobby_until stays active after return
+        rl = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "return_lobby.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        pb = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "play_button.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        match_post = np.full((1080, 1920), 40, dtype=np.uint8)
+        match_post[880:880 + rl.shape[0], 700:700 + rl.shape[1]] = rl
+        lobby = np.full((1080, 1920), 40, dtype=np.uint8)
+        lobby[880:880 + pb.shape[0], 1480:1480 + pb.shape[1]] = pb
+
+        self.app.set_cfg("safe", False)
+        self.engine.stop.clear()
+        self.engine._recover_lobby_until = 0.0
+        clicks_seq = []
+
+        def fake_click_fn(name, label, timeout=None):
+            clicks_seq.append((name, len(clicks_seq)))
+            if name == "play_button" and timeout == 12.0:
+                return False  # simulate slow lobby Play load > 12s
+            if name == "play_button":
+                self.engine.stop.set()
+                return True
+            return True
+
+        m1_frames = [match_post, lobby]
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: m1_frames.pop(0) if m1_frames else lobby), \
+             patch.object(self.engine, "click", side_effect=fake_click_fn), \
+             patch.object(self.engine, "wait"), \
+             patch.object(time, "sleep"):
+            self.engine.method1()
+        self.assertGreaterEqual(sum(1 for n, _ in clicks_seq if n == "play_button"), 2)
+
+        # 2. Method 2 post-timer clicks return_lobby directly without sending Esc
+        self.engine.stop.clear()
+        self.app.set_cfg("min", 1)
+        self.app.set_cfg("max", 1)
+        keys_sent = []
+        clicked = []
+        m2_frames = [match_post]
+
+        def fake_m2_click(name, label, timeout=None):
+            clicked.append(name)
+            if name == "return_lobby":
+                self.engine.stop.set()
+            return True
+
+        with patch.object(self.engine, "is_target_focused", return_value=True), \
+             patch.object(self.engine, "frame", side_effect=lambda *a: m2_frames.pop(0) if m2_frames else lobby), \
+             patch.object(self.engine, "click", side_effect=fake_m2_click), \
+             patch.object(ff, "send_key_hw", side_effect=lambda k, d: keys_sent.append((k, d))), \
+             patch.object(ff.random, "uniform", return_value=0.0), \
+             patch.object(time, "sleep"):
+            self.engine.method2()
+        self.assertEqual(clicked, ["play_button", "return_lobby"])
+        self.assertFalse(any(k == "esc" for k, _ in keys_sent))
+
+        # 3. Corner HUD continue_btn match outside central modal bounds is rejected
+        cb = cv2.imdecode(np.fromfile(str(ff.TEMPLATES / "continue_btn.png"), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        corner = np.full((1080, 1920), 40, dtype=np.uint8)
+        corner[20:20 + cb.shape[0], 20:20 + cb.shape[1]] = cb
+        self.assertIsNone(self.engine.find_error_continue(corner))
+
+    def test_bug11_and_bug12_method0_lazy_matcher_hotkeys_and_compact_labels(self):
+        # 1. Lazy Matcher not created during Engine.__init__ or Method 0 run, and Method 0 waits >5s for first focus
+        with mss.MSS() as cap:
+            eng0 = ff.Engine(self.app, cap)
+            self.assertIsNone(eng0._matcher)
+            clk0 = [100.0]
+
+            def adv_sleep(s):
+                clk0[0] += s
+                if clk0[0] >= 110.0:
+                    eng0.stop.set()
+
+            with patch.object(eng0, "is_target_focused", return_value=False), \
+                 patch.object(ff.time, "monotonic", side_effect=lambda: clk0[0]), \
+                 patch.object(ff.time, "sleep", side_effect=adv_sleep), \
+                 patch.object(eng0, "anti_loop"):
+                eng0.run(0)
+            self.assertIsNone(eng0._matcher)
+            self.assertFalse(eng0._focus_loss_logged, "Method 0 must wait for first focus instead of aborting before Alt+Tab")
+
+        # 2. Scan code hotkeys, modifier suppression, rebind debounce, and compact labels
+        self.assertEqual(ff.kb_hotkey_spec("kp_divide"), 0x35)
+        self.assertEqual(ff.kb_hotkey_spec("kp_subtract"), 0x4A)
+        self.assertEqual(ff.kb_hotkey_spec("k"), 0x25)
+        self.assertEqual(ff.format_hotkey_label("page_down"), "PGDN")
+        self.assertEqual(ff.format_hotkey_label("kp_multiply"), "NUM*")
+        self.assertEqual(ff.format_hotkey_label("kp_divide"), "NUM/")
+
+        with patch.object(ff.user32, "GetAsyncKeyState", side_effect=lambda vk: -32768 if vk == 0x11 else 0):
+            self.assertTrue(ff._hotkey_modifiers_or_conflict_active("f6"))
+        with patch.object(ff.user32, "GetAsyncKeyState", side_effect=lambda vk: -32768 if vk == 0xBF else 0):
+            self.assertTrue(ff._hotkey_modifiers_or_conflict_active("kp_divide"))
+
+        # Rebind primes _vk_prev so holding the new key does not trigger immediately
+        self.app.capturing = "start"
+        with patch.object(ff.user32, "GetAsyncKeyState", side_effect=lambda vk: -32768 if vk == ff.VK_BY_NAME["f6"] else 0):
+            self.app.end_capture()
+        self.assertTrue(self.app._vk_prev["start"])
+
+    def test_bug13_and_bug14_scroll_sync_workarea_dpi_and_config_validation(self):
+        # 1. 1D _grad_cache keys by height h
+        im_a = self.app._gradient_bg(640, 200)
+        im_b = self.app._gradient_bg(1280, 200)
+        self.assertEqual(im_a.size, (640, 200))
+        self.assertEqual(im_b.size, (1280, 200))
+        self.assertIn(200, self.app._grad_cache)
+
+        # 2. set_lang clears undo_snap BEFORE composite snapshot
+        self.app.set_cfg("lang", "ru")
+        self.app.reset_all()
+        self.assertIsNotNone(self.app.undo_snap)
+        self.app.set_lang("en")
+        self.assertIsNone(self.app.undo_snap)
+        sr = str(self.app.cv.cget("scrollregion")).split()
+        self.assertEqual(int(float(sr[3])), int(round(self.app.total_h * self.app.S)))
+
+        # 3. _load() validates start_key / stop_key against VK_BY_NAME, reserved keys, and equality
+        ff.CONFIG.write_text(json.dumps({"start_key": "w", "stop_key": "not_a_key"}), encoding="utf-8")
+        self.app._load()
+        self.assertEqual(self.app.live("start_key"), ff.DEFAULTS["start_key"])
+        self.assertEqual(self.app.live("stop_key"), ff.DEFAULTS["stop_key"])
+
+        ff.CONFIG.write_text(json.dumps({"start_key": "f8", "stop_key": "f8"}), encoding="utf-8")
+        self.app._load()
+        self.assertEqual(self.app.live("start_key"), ff.DEFAULTS["start_key"])
+        self.assertEqual(self.app.live("stop_key"), ff.DEFAULTS["stop_key"])
 
 
 if __name__ == "__main__":

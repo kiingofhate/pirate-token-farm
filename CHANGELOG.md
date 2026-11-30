@@ -7,6 +7,9 @@
 ## Последнее обновление
 
 ### Что добавлено
+- **Автоматическое нажатие кнопки награды («ПОЛУЧИТЬ» / `CLAIM`):**
+  - Добавлены шаблоны `claim_btn.png` (`ПОЛУЧИТЬ`) и `claim_btn_en.png` (`CLAIM`) с поддержкой обычных и 4:3 letterboxed-экранов, контроллерной иконки `(A)` слева от текста (автоматическое центрирование клика по всей кнопке) и многостраничного получения наград (до 4 экранов подряд) в методах 1 и 2.
+  - Интеграция с локальным оповещением выпадения наград гарантирует снятие скриншота до нажатия «Получить» / `CLAIM`.
 - **Автоматический обход окон ошибок Fortnite («ВОЗНИКЛА ПРОБЛЕМА!» / `FailedToConnect`):**
   - Добавлено двухслойное распознавание окна ошибки: нормализованные шаблоны кнопок «ПРОДОЛЖИТЬ» / `CONTINUE` (`continue_btn` и `continue_btn_en`) и языконезависимый структурный HSV-поиск (красный знак `!`, две синие разделительные полосы и кнопка подтверждения снизу).
   - При появлении ошибки подключения программа нажимает «Продолжить», дожидается закрытия модального окна и автоматически возобновляет цикл фарма в методах 1 и 2 (включая возврат в очередь из лобби даже при выключенном запасном «Играть» и выход из таймера ожидания в методе 2 без зависаний на Esc-меню).
@@ -29,6 +32,13 @@
   - Задержка на удары киркой после клика «Играть» и в главном меню, чтобы исключить случайное нажатие «Отмена».
 
 ### Что исправлено
+- Исправлено распознавание английского переключателя `NO FILL` на цветном скрине и отсечение серых/обесцвеченных состояний `Play` / `Cancel` в лобби.
+- Исправлено зажатие ЛКМ при выключенной настройке «Удары киркой» и заблокированы клики/подсветка по неактивным чипам, неактивной кнопке «Остановить» и смене режима во время работы.
+- Усилена проверка окна Fortnite: `active_fortnite_hwnd` проверяет класс окна `UnrealWindow`, отсекает окна браузера/проводника/Краш-репортера с заголовком Fortnite и фильтрует кратковременные пустые кадры смены фокуса.
+- Исправлена работа в оконном режиме Fortnite: `monitor_rect_for_hwnd` захватывает и кликает по клиентской области окна (`GetClientRect` + `ClientToScreen`), а также исправлено сохранение настроек в `%APPDATA%\PirateTokenFarm\settings.json` при отсутствии прав записи рядом с `.exe`.
+- Исправлены сценарии восстановления после сбоев: метод 1 корректно восстанавливает цикл при выключенном запасном «Играть», метод 2 выходит в лобби по 45-секундному таймауту `Play` и напрямую нажимает «Вернуться в лобби» после окончания матча, а метод 3 лениво инициализирует OpenCV и дожидается первого фокуса Fortnite.
+- Исправлены аппаратные скан-коды горячих клавиш (включая `a..z`, OEM-пунктуацию и Numpad), добавлена защита от сочетаний с `Ctrl`/`Shift`/`Alt`/`Win` и от ложного срабатывания при переназначении или пересечении с клавишами навигации, добавлены компактные подписи кнопок (`PGDN`, `NUM*` и др.).
+- Улучшена вёрстка при высоком DPI Windows (учёт панели задач `rcWork`, корректный порядок `scrollregion`, 1D-кеш градиента фона) и исправлен само-хеш `SHA256SUMS.txt` в GitHub Actions релизе.
 - Усилена защита от случайного двойного клика по «Играть» / «Play» и отмены поиска матча: увеличен кулдаун нажатия `play_button` с 6.0 до 10.0 секунд (больше цикла ожидания 7.5 с) и добавлена проверка жёлтого фона кнопки, отсеивающая фиолетовые и серые состояния «Отмена» / `Cancel`.
 - Исправлен сбой якорной привязки кнопки «ESC ГОТОВО» (`0.96x` вместо `1.00x`), из-за которого области проверки текста смещались вниз на 24px, цикл преждевременно выходил при заблокированном «Заполнении команды» и выключал уже активное «ЗАПОЛНИТЬ» в «НЕ ЗАПОЛНЯТЬ».
 - Исправлена ошибка, из-за которой в окне выбора режима переключатель «Заполнить» нажимался до окончания серверного обновления «Одиночки -> Отряд» (когда строка была «ЗАБЛОКИРОВАНО»), что приводило к переключению на «НЕ ЗАПОЛНЯТЬ».
@@ -42,6 +52,7 @@
 ## English Summary
 
 ### Added
+- **Automatic Fortnite reward screen dismissal (`CLAIM` / `ПОЛУЧИТЬ`):** Added `claim_btn.png` and `claim_btn_en.png` with letterbox support, gamepad `(A)` pill centering, multi-page reward claiming (up to 4 screens), and pre-click screenshot coordination across Method 1 and Method 2.
 - **Automatic Fortnite error popup recovery (`THERE WAS A PROBLEM!` / `FailedToConnect`):**
   - Added dual-layer error dismissal combining illumination-normalized `ПРОДОЛЖИТЬ` / `CONTINUE` templates with a language-independent structural detector (red `!` badge, dual electric-blue dividers, and centered confirm button).
   - Automatically clicks Continue, waits for the dialog to close, and resumes the farming loop in both Method 1 (re-queueing from lobby safely) and Method 2 (breaking out of the match wait timer without stalling on the Esc menu).
@@ -52,6 +63,12 @@
 - **Focus & cursor safety:** Auto-stops autofarm immediately when Fortnite is minimized or loses focus, keeps Anti-AFK camera movement strictly horizontal (`dy = 0`) around screen center, and prevents accidental double-clicks on Play/Cancel.
 
 ### Fixed
+- Fixed English `NO FILL` gray toggle detection on real color frames and rejected desaturated/gray `Play`/`Cancel` states.
+- Fixed LMB hold activating when pickaxe swings were disabled, and blocked clicks/hover on scrimmed chips and inactive buttons.
+- Validated `UnrealWindow` window class in foreground detection, filtered transient focus-switch `NULL` handles, and added windowed-mode client-rect coordinate capture (`GetClientRect` + `ClientToScreen`).
+- Fixed state-machine recovery across Method 1 (`safe=False` after return to lobby), Method 2 (`Play` 45s timeout and direct post-match `Return to Lobby`), and Method 3 (lazy `Matcher` and initial focus wait).
+- Expanded layout-independent hardware scan codes in `KB_HOTKEY_MAP`, added modifier-chord and Numpad/Nav cluster disambiguation, rebind debounce, and compact UI key labels (`PGDN`, `NUM*`).
+- Fixed High-DPI `rcWork` taskbar sizing, `scrollregion` ordering, 1D gradient caching, `%APPDATA%` config fallback, Win32 `use_last_error=True`, and `SHA256SUMS.txt` self-hashing in GitHub Actions.
 - Hardened Play/Cancel protection: raised `play_button` cooldown from 6.0s to 10.0s (exceeding Method 1's 7.5s loop delay) and added yellow-HSV verification so non-yellow `Cancel`/loading states cannot be clicked.
 - Fixed `esc_gotovo` scale tie-break (`0.96x` preempting `1.00x`) and centered modal offsets so async Fill locks no longer trigger early exit or accidental Fill OFF toggles.
 - Fixed modal Fill toggle accidentally flipping `ЗАПОЛНИТЬ` to `НЕ ЗАПОЛНЯТЬ` when Fortnite delayed unlocking Team Fill after clicking Squads.

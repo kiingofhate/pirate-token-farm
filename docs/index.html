@@ -716,7 +716,7 @@
           <div class="trust-strip">
             <div class="trust-item">
               <div class="trust-val">0% CPU</div>
-              <div class="trust-lbl" data-i18n="stat_cpu">В простое, 34 автотеста</div>
+              <div class="trust-lbl" data-i18n="stat_cpu">В простое, 56 автотестов</div>
             </div>
             <div class="trust-item">
               <div class="trust-val">DirectInput</div>
@@ -737,7 +737,7 @@
             <button type="button" class="preview-tab" role="tab" aria-selected="false" data-slide="en">English UI</button>
           </div>
           <div class="preview-stage">
-            <img id="previewImg" src="./assets/preview-ru.png" alt="Главный экран Pirate Token Farm" width="640" height="804" />
+            <img id="previewImg" src="./assets/preview-ru.png" alt="Главный экран Pirate Token Farm" width="640" height="806" />
           </div>
           <div class="preview-caption" id="previewCaption" data-i18n="cap_ru">
             Основное окно с настройками режима и Анти-АФК
@@ -752,7 +752,7 @@
           <div class="section-kicker" data-i18n="sec_methods_k">РЕЖИМЫ</div>
           <h2 data-i18n="sec_methods_t">Три сценария работы</h2>
           <p class="section-sub" data-i18n="sec_methods_s">
-            OpenCV с маской вокруг текста находит нужные кнопки при разном разрешении экрана.
+            OpenCV с поддержкой RU и EN клиента находит кнопки, окна ошибок («Продолжить») и экраны наград («Получить») в любом разрешении и оконном режиме.
           </p>
         </div>
 
@@ -809,7 +809,7 @@
           </article>
           <article class="card">
             <h3 data-i18n="a6_t">Повороты камеры и паузы</h3>
-            <p data-i18n="a6_d">Плавные повороты с ограничением угла по вертикали, оглядки назад, микро-дрейф и случайные интервалы между действиями.</p>
+            <p data-i18n="a6_d">Строго горизонтальные повороты (dy = 0), оглядки назад, микро-дрейф и случайные интервалы между действиями.</p>
           </article>
         </div>
       </div>
@@ -827,7 +827,7 @@
           </div>
           <ul class="check-list">
             <li><span class="check-mark" aria-hidden="true">✓</span><span data-i18n="sf_1">Не читает и не меняет память процесса, не внедряет DLL и не трогает файлы Fortnite.</span></li>
-            <li><span class="check-mark" aria-hidden="true">✓</span><span data-i18n="sf_2">При потере фокуса или сворачивании Fortnite действия сразу ставятся на паузу.</span></li>
+            <li><span class="check-mark" aria-hidden="true">✓</span><span data-i18n="sf_2">При потере фокуса или сворачивании Fortnite автофарм останавливается и отпускает все клавиши.</span></li>
             <li><span class="check-mark" aria-hidden="true">✓</span><span data-i18n="sf_3">Сброс всех клавиш и кнопок мыши (LMB/RMB) при остановке, ошибке или клике меню.</span></li>
             <li><span class="check-mark" aria-hidden="true">✓</span><span data-i18n="sf_4">Не нажимает Esc, Tab, I, M, B, E во время Анти-АФК, чтобы не открывать лишние меню.</span></li>
           </ul>
@@ -895,7 +895,7 @@ python tests\test_pirate_farm.py</pre>
         cta_source: "Исходники на GitHub",
         release_loading: "Сборка для Windows на GitHub Actions",
         cta_zip: "Portable ZIP",
-        stat_cpu: "В простое, 34 автотеста",
+        stat_cpu: "В простое, 56 автотестов",
         stat_input: "Системный SendInput без правки игры",
         stat_hotkeys: "Хоткеи работают на любой раскладке",
         tab_ru: "Главный (RU)",
@@ -907,7 +907,7 @@ python tests\test_pirate_farm.py</pre>
         cap_en: "Английская версия интерфейса",
         sec_methods_k: "РЕЖИМЫ",
         sec_methods_t: "Три сценария работы",
-        sec_methods_s: "OpenCV с маской вокруг текста находит нужные кнопки при разном разрешении экрана.",
+        sec_methods_s: "OpenCV с поддержкой RU и EN клиента находит кнопки, окна ошибок («Продолжить») и экраны наград («Получить») в любом разрешении и оконном режиме.",
         m1_badge: "Метод 1",
         m1_t: "Повторная игра",
         m1_d: "Сканирует экран окончания матча и сам нажимает «Играть снова», а при включённом резерве кликает «Играть» в лобби.",
@@ -931,12 +931,12 @@ python tests\test_pirate_farm.py</pre>
         a5_t: "Короткий осмотр ПКМ",
         a5_d: "Кратковременное прицеливание правой кнопкой с плавным ведением и защитой от срабатывания во время фарма ЛКМ.",
         a6_t: "Повороты камеры и паузы",
-        a6_d: "Плавные повороты с ограничением угла по вертикали, оглядки назад, микро-дрейф и случайные интервалы между действиями.",
+        a6_d: "Строго горизонтальные повороты (dy = 0), оглядки назад, микро-дрейф и случайные интервалы между действиями.",
         sec_safe_k: "БЕЗОПАСНОСТЬ",
         sec_safe_t: "Без вмешательства в клиент игры",
         sec_safe_s: "Весь код открыт по лицензии MIT, а готовые .exe собираются в GitHub Actions с проверкой SHA-256.",
         sf_1: "Не читает и не меняет память процесса, не внедряет DLL и не трогает файлы Fortnite.",
-        sf_2: "При потере фокуса или сворачивании Fortnite действия сразу ставятся на паузу.",
+        sf_2: "При потере фокуса или сворачивании Fortnite автофарм останавливается и отпускает все клавиши.",
         sf_3: "Сброс всех клавиш и кнопок мыши (LMB/RMB) при остановке, ошибке или клике меню.",
         sf_4: "Не нажимает Esc, Tab, I, M, B, E во время Анти-АФК, чтобы не открывать лишние меню.",
         sec_inst_k: "УСТАНОВКА",
@@ -968,7 +968,7 @@ python tests\test_pirate_farm.py</pre>
         cta_source: "View Source on GitHub",
         release_loading: "Windows build via GitHub Actions",
         cta_zip: "Portable ZIP",
-        stat_cpu: "Idle state, 34 unit tests",
+        stat_cpu: "Idle state, 56 unit tests",
         stat_input: "System SendInput without game edits",
         stat_hotkeys: "Global hotkeys work on any layout",
         tab_ru: "Main (RU)",
@@ -980,7 +980,7 @@ python tests\test_pirate_farm.py</pre>
         cap_en: "English UI localization",
         sec_methods_k: "MODES",
         sec_methods_t: "Three farming workflows",
-        sec_methods_s: "Masked OpenCV template matching finds game buttons across different screen resolutions.",
+        sec_methods_s: "RU + EN OpenCV matching detects lobby buttons, FailedToConnect error popups (Continue), and Claim reward screens across resolutions and windowed mode.",
         m1_badge: "Method 1",
         m1_t: "Play Again Loop",
         m1_d: "Detects end-of-match screens and clicks Play Again automatically, with optional Lobby Play fallback.",
@@ -1004,12 +1004,12 @@ python tests\test_pirate_farm.py</pre>
         a5_t: "Brief RMB Peek",
         a5_d: "Short right-click ADS glances paired with fine tracking, disabled automatically while LMB harvest hold is active.",
         a6_t: "Camera Turns & Pauses",
-        a6_d: "Smooth camera curves with vertical pitch clamping, shoulder checks, idle aim drift, and mixed pause timing.",
+        a6_d: "Strictly horizontal camera curves (dy = 0), shoulder checks, idle aim drift, and mixed pause timing.",
         sec_safe_k: "SAFETY",
         sec_safe_t: "Zero game file or memory edits",
         sec_safe_s: "MIT-licensed source code with public Windows builds compiled on GitHub Actions and checked with SHA-256.",
         sf_1: "Never reads/writes process memory, never injects DLLs, and leaves all game files untouched.",
-        sf_2: "Pauses immediately on Alt+Tab whenever Fortnite is minimized or loses foreground focus.",
+        sf_2: "Stops autofarm and releases all inputs immediately when Fortnite is minimized or loses foreground focus.",
         sf_3: "Releases all held keys, LMB, and RMB on Stop (F7), focus loss, or button clicks.",
         sf_4: "Avoids Esc, Tab, I, M, B, E during Anti-AFK so menus or emotes do not open by mistake.",
         sec_inst_k: "SETUP",
@@ -1039,6 +1039,20 @@ python tests\test_pirate_farm.py</pre>
 
     let currentLang = "ru";
     let currentSlide = "ru";
+    let latestReleaseMeta = null;
+
+    function updateReleaseTagText() {
+      const el = document.getElementById("releaseTagText");
+      if (!el) return;
+      const base = (I18N[currentLang] && I18N[currentLang].release_loading) || "";
+      if (latestReleaseMeta && latestReleaseMeta.tag) {
+        el.textContent = latestReleaseMeta.date
+          ? `${base} · ${latestReleaseMeta.tag} (${latestReleaseMeta.date})`
+          : `${base} · ${latestReleaseMeta.tag}`;
+      } else {
+        el.textContent = base;
+      }
+    }
 
     function applyLang(lang) {
       currentLang = I18N[lang] ? lang : "ru";
@@ -1053,6 +1067,7 @@ python tests\test_pirate_farm.py</pre>
           el.textContent = dict[key];
         }
       });
+      updateReleaseTagText();
       applySlide(currentSlide);
     }
 
@@ -1093,13 +1108,21 @@ python tests\test_pirate_farm.py</pre>
       .then((res) => (res.ok ? res.json() : null))
       .then((rel) => {
         if (!rel) return;
+        if (rel.tag_name) {
+          latestReleaseMeta = {
+            tag: String(rel.tag_name),
+            date: rel.published_at ? String(rel.published_at).slice(0, 10) : "",
+          };
+          updateReleaseTagText();
+        }
+        const safeGh = (u) => typeof u === "string" && u.startsWith("https://github.com/");
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const exeAsset = assets.find((a) => a.name && a.name.endsWith(".exe"));
         const zipAsset = assets.find((a) => a.name && a.name.endsWith(".zip"));
         const shaAsset = assets.find((a) => a.name === "SHA256SUMS.txt");
-        if (exeAsset) document.getElementById("downloadExeBtn").href = exeAsset.browser_download_url;
-        if (zipAsset) document.getElementById("downloadZipLink").href = zipAsset.browser_download_url;
-        if (shaAsset) document.getElementById("checksumsLink").href = shaAsset.browser_download_url;
+        if (exeAsset && safeGh(exeAsset.browser_download_url)) document.getElementById("downloadExeBtn").href = exeAsset.browser_download_url;
+        if (zipAsset && safeGh(zipAsset.browser_download_url)) document.getElementById("downloadZipLink").href = zipAsset.browser_download_url;
+        if (shaAsset && safeGh(shaAsset.browser_download_url)) document.getElementById("checksumsLink").href = shaAsset.browser_download_url;
       })
       .catch(() => {});
   </script>
